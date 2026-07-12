@@ -1,0 +1,27 @@
+# Target directory (compiled build outputs)
+target/
+build/
+out/
+
+# Log files
+*.log
+logs/
+
+# Benchmark local report
+lindorm_bench_report.json
+
+# IDE specific files
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.classpath
+.project
+.settings/
+bin/
+dependency-reduced-pom.xml
+
+# OS generated files
+.DS_Store
+Thumbs.db

@@ -1,0 +1,63 @@
+spring:
+  application:
+    name: lindorm-bench
+  threads:
+    virtual:
+      enabled: true
+  main:
+    web-application-type: none
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+
+lindorm:
+  bench:
+    jdbc-url: "jdbc:lindorm:tsdb:url=http://xxx.lindorm.rds.aliyuncs.com:8242"
+    
+    schema:
+      auto-create-tables: true
+      
+    auto-generate:
+      enabled: true
+      type-count: 10
+      total-device-count: 2000
+      field-count-min: 100
+      field-count-max: 1000
+      
+    device-types: []
+      
+    write:
+      enabled: true
+      consumer-threads: 3
+      qps-per-device: 2
+      batch-size: 500
+      duration-seconds: 60
+      warmup-seconds: 5
+      
+    query:
+      enabled: false
+      concurrent-users: 50
+      qps: 100
+      duration-seconds: 60
+      templates:
+        - type: POINT_QUERY
+          weight: 30
+        - type: DOWNSAMPLE
+          weight: 25
+        - type: LATEST
+          weight: 30
+        - type: RANGE_AGGREGATE
+          weight: 15
+          
+    pool:
+      max-size: 150
+      min-idle: 20
+      connection-timeout-ms: 30000
+      max-lifetime-ms: 1800000
+      
+    shard:
+      node-id: 0
+      total-nodes: 1
