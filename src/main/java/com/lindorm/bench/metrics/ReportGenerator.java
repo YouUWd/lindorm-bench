@@ -1,8 +1,6 @@
 package com.lindorm.bench.metrics;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import io.micrometer.core.instrument.MeterRegistry;
-import io.micrometer.core.instrument.Timer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -10,52 +8,40 @@ import org.springframework.stereotype.Component;
 import java.io.File;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
 
 @Component
 public class ReportGenerator {
     private static final Logger log = LoggerFactory.getLogger(ReportGenerator.class);
-    private final MeterRegistry registry;
+    private final BenchmarkMetrics metrics;
     private final ObjectMapper mapper;
 
-    public ReportGenerator(MeterRegistry registry) {
-        this.registry = registry;
+    public ReportGenerator(BenchmarkMetrics metrics) {
+        this.metrics = metrics;
         this.mapper = new ObjectMapper();
     }
 
-    public void generateReport(String filename) {
+    public void generateReport(String filename, int durationSeconds) {
         Map<String, Object> report = new HashMap<>();
-        
-        Map<String, Object> writeStats = new HashMap<>();
-        for (Timer timer : registry.find("bench.write.latency").timers()) {
-            String type = timer.getId().getTag("device_type");
-            Map<String, Object> tStats = new HashMap<>();
-            tStats.put("batch_count", timer.count());
-            
-            // Get total rows written
-            double totalRows = 0;
-            var rowCounter = registry.find("bench.write.rows").tag("device_type", type).tag("status", "success").counter();
-            if (rowCounter != null) {
-                totalRows = rowCounter.count();
-            }
-            tStats.put("total_rows", (long) totalRows);
-            
-            tStats.put("mean_ms", timer.mean(TimeUnit.MILLISECONDS));
-            tStats.put("max_ms", timer.max(TimeUnit.MILLISECONDS));
-            writeStats.put(type, tStats);
-        }
-        report.put("write_latency", writeStats);
 
-        Map<String, Object> queryStats = new HashMap<>();
-        for (Timer timer : registry.find("bench.query.latency").timers()) {
-            String type = timer.getId().getTag("query_type");
-            Map<String, Object> tStats = new HashMap<>();
-            tStats.put("count", timer.count());
-            tStats.put("mean_ms", timer.mean(TimeUnit.MILLISECONDS));
-            tStats.put("max_ms", timer.max(TimeUnit.MILLISECONDS));
-            queryStats.put(type, tStats);
-        }
-        report.put("query_latency", queryStats);
+        long successfulRows = metrics.getSuccessfulRows();
+        long successfulBytes = metrics.getSuccessfulBytes();
+        long failedRows = metrics.getFailedRows();
+        long totalRows = successfulRows + failedRows;
+
+        double successRate = totalRows == 0 ? 0.0 : ((double) successfulRows / totalRows) * 100.0;
+        double speedMBps = durationSeconds == 0 ? 0.0 : ((double) successfulBytes / (1024.0 * 1024.0)) / durationSeconds;
+        double totalGB = (double) successfulBytes / (1024.0 * 1024.0 * 1024.0);
+
+        report.put("duration_seconds", durationSeconds);
+        report.put("successful_batches", metrics.getSuccessfulBatches());
+        report.put("successful_rows", successfulRows);
+        report.put("failed_batches", metrics.getFailedBatches());
+        report.put("failed_rows", failedRows);
+        report.put("total_bytes_written", successfulBytes);
+        report.put("total_gb_written", totalGB);
+        report.put("success_rate_percent", successRate);
+        report.put("average_throughput_mb_s", speedMBps);
+        report.put("average_latency_ms", metrics.getAverageLatencyMs());
 
         try {
             File f = new File(filename);

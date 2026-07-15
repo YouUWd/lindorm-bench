@@ -25,3 +25,5 @@ dependency-reduced-pom.xml
 # OS generated files
 .DS_Store
 Thumbs.db
+
+*.txt

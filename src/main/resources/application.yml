@@ -16,48 +16,19 @@ management:
 lindorm:
   bench:
     jdbc-url: "jdbc:lindorm:tsdb:url=http://xxx.lindorm.rds.aliyuncs.com:8242"
-    
+    table-count: 4
+    duration-seconds: 60
     schema:
       auto-create-tables: true
-      
-    auto-generate:
-      enabled: true
-      type-count: 10
-      total-device-count: 2000
-      field-count-min: 100
-      field-count-max: 1000
-      
-    device-types: []
-      
     write:
-      enabled: true
-      consumer-threads: 3
-      qps-per-device: 2
-      batch-size: 500
-      duration-seconds: 60
-      warmup-seconds: 5
-      
-    query:
-      enabled: false
-      concurrent-users: 50
-      qps: 100
-      duration-seconds: 60
-      templates:
-        - type: POINT_QUERY
-          weight: 30
-        - type: DOWNSAMPLE
-          weight: 25
-        - type: LATEST
-          weight: 30
-        - type: RANGE_AGGREGATE
-          weight: 15
-          
+      producer-threads: 4
+      consumer-threads: 24
+      batch-size: 10
+      payload-size-bytes: 10240  # 10KB
+      field-count: 5            # 5 columns * 10KB = 50KB per row
+      target-qps: -1            # -1: max speed, no limit
     pool:
-      max-size: 150
-      min-idle: 20
+      max-size: 32
+      min-idle: 4
       connection-timeout-ms: 30000
       max-lifetime-ms: 1800000
-      
-    shard:
-      node-id: 0
-      total-nodes: 1

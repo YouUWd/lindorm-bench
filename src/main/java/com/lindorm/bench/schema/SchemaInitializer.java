@@ -1,8 +1,6 @@
 package com.lindorm.bench.schema;
 
 import com.lindorm.bench.config.BenchmarkProperties;
-import com.lindorm.bench.model.DeviceRegistry;
-import com.lindorm.bench.model.DeviceType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -16,12 +14,10 @@ public class SchemaInitializer {
     private static final Logger log = LoggerFactory.getLogger(SchemaInitializer.class);
 
     private final DataSource dataSource;
-    private final DeviceRegistry registry;
     private final BenchmarkProperties properties;
 
-    public SchemaInitializer(DataSource dataSource, DeviceRegistry registry, BenchmarkProperties properties) {
+    public SchemaInitializer(DataSource dataSource, BenchmarkProperties properties) {
         this.dataSource = dataSource;
-        this.registry = registry;
         this.properties = properties;
     }
 
@@ -31,24 +27,47 @@ public class SchemaInitializer {
             return;
         }
 
-        log.info("Starting schema initialization for {} device types...", registry.getAllTypes().size());
-        
+        int tableCount = properties.getTableCount();
+        int fieldCount = properties.getWrite().getFieldCount();
+        log.info("Starting schema initialization for {} tables, each with {} payload fields...", tableCount, fieldCount);
+
         try (Connection conn = dataSource.getConnection();
              Statement stmt = conn.createStatement()) {
-            
-            for (DeviceType type : registry.getAllTypes()) {
+
+            for (int i = 1; i <= tableCount; i++) {
+                String tableName = "stress_table_" + i;
                 try {
-                    stmt.execute("DROP TABLE IF EXISTS " + type.getTableName());
+                    log.info("Dropping table if exists: {}", tableName);
+                    stmt.execute("DROP TABLE IF EXISTS " + tableName);
                 } catch (Exception e) {
-                    log.warn("Could not drop table {}", type.getTableName(), e);
+                    log.warn("Could not drop table {}", tableName, e);
                 }
-                String sql = type.buildCreateTableSql();
-                stmt.execute(sql);
+
+                String createSql = buildCreateTableSql(tableName, fieldCount);
+                log.info("Creating table: {}", tableName);
+                stmt.execute(createSql);
             }
             log.info("Schema initialization completed.");
         } catch (Exception e) {
             log.error("Failed to initialize schema", e);
             throw new RuntimeException("Schema initialization failed", e);
         }
+    }
+
+    private String buildCreateTableSql(String tableName, int fieldCount) {
+        StringBuilder sql = new StringBuilder();
+        sql.append("CREATE TABLE IF NOT EXISTS ").append(tableName).append(" (\n");
+        sql.append("    id          VARCHAR TAG,\n");
+        sql.append("    time        TIMESTAMP,\n");
+        for (int i = 1; i <= fieldCount; i++) {
+            sql.append("    p").append(i).append(" VARCHAR");
+            if (i < fieldCount) {
+                sql.append(",\n");
+            } else {
+                sql.append("\n");
+            }
+        }
+        sql.append(")");
+        return sql.toString();
     }
 }

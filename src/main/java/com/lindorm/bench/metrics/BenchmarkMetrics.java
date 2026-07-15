@@ -1,72 +1,55 @@
 package com.lindorm.bench.metrics;
 
 import io.micrometer.core.instrument.MeterRegistry;
-import io.micrometer.core.instrument.Timer;
 import org.springframework.stereotype.Component;
 
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.LongAdder;
 
 @Component
 public class BenchmarkMetrics {
     private final MeterRegistry registry;
-    private final AtomicInteger activeWriteDevices;
-    private final AtomicInteger activeQueryUsers;
     
-    private final ConcurrentHashMap<String, Timer> writeTimers = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, Timer> queryTimers = new ConcurrentHashMap<>();
+    private final LongAdder successfulBatches = new LongAdder();
+    private final LongAdder successfulRows = new LongAdder();
+    private final LongAdder successfulBytes = new LongAdder();
+    private final LongAdder failedBatches = new LongAdder();
+    private final LongAdder failedRows = new LongAdder();
+    private final LongAdder totalLatencyNanos = new LongAdder();
 
     public BenchmarkMetrics(MeterRegistry registry) {
         this.registry = registry;
-        this.activeWriteDevices = registry.gauge("bench.write.devices.active", new AtomicInteger(0));
-        this.activeQueryUsers = registry.gauge("bench.query.users.active", new AtomicInteger(0));
+        
+        // 绑定本地计数器到 Micrometer 仪表，以便通过 Prometheus 或 Actuator 监控
+        registry.gauge("bench.write.batches.success", successfulBatches, LongAdder::doubleValue);
+        registry.gauge("bench.write.rows.success", successfulRows, LongAdder::doubleValue);
+        registry.gauge("bench.write.bytes.success", successfulBytes, LongAdder::doubleValue);
+        registry.gauge("bench.write.batches.failed", failedBatches, LongAdder::doubleValue);
+        registry.gauge("bench.write.rows.failed", failedRows, LongAdder::doubleValue);
+        registry.gauge("bench.write.latency.total_nanos", totalLatencyNanos, LongAdder::doubleValue);
     }
 
-    public void incrementActiveWriteDevices() {
-        activeWriteDevices.incrementAndGet();
+    public void recordSuccess(int rows, long bytes, long latencyNanos) {
+        successfulBatches.increment();
+        successfulRows.add(rows);
+        successfulBytes.add(bytes);
+        totalLatencyNanos.add(latencyNanos);
     }
 
-    public void decrementActiveWriteDevices() {
-        activeWriteDevices.decrementAndGet();
+    public void recordFailure(int rows) {
+        failedBatches.increment();
+        failedRows.add(rows);
     }
 
-    public void incrementActiveQueryUsers() {
-        activeQueryUsers.incrementAndGet();
-    }
-
-    public void decrementActiveQueryUsers() {
-        activeQueryUsers.decrementAndGet();
-    }
-
-    public void recordWrite(String deviceType, long latencyNanos, boolean success, int rows) {
-        String status = success ? "success" : "error";
-        registry.counter("bench.write.requests", "device_type", deviceType, "status", status).increment();
-        registry.counter("bench.write.rows", "device_type", deviceType, "status", status).increment(rows);
-        if (success) {
-            Timer timer = writeTimers.computeIfAbsent(deviceType, dt -> 
-                Timer.builder("bench.write.latency")
-                     .tag("device_type", dt)
-                     .publishPercentiles(0.5, 0.95, 0.99)
-                     .register(registry)
-            );
-            timer.record(latencyNanos, TimeUnit.NANOSECONDS);
-        }
-    }
-
-    public void recordQuery(String queryType, String deviceType, long latencyNanos, boolean success) {
-        String status = success ? "success" : "error";
-        registry.counter("bench.query.requests", "query_type", queryType, "device_type", deviceType, "status", status).increment();
-        if (success) {
-            String key = queryType + "|" + deviceType;
-            Timer timer = queryTimers.computeIfAbsent(key, k -> 
-                Timer.builder("bench.query.latency")
-                     .tag("query_type", queryType)
-                     .tag("device_type", deviceType)
-                     .publishPercentiles(0.5, 0.95, 0.99)
-                     .register(registry)
-            );
-            timer.record(latencyNanos, TimeUnit.NANOSECONDS);
-        }
+    public long getSuccessfulBatches() { return successfulBatches.sum(); }
+    public long getSuccessfulRows() { return successfulRows.sum(); }
+    public long getSuccessfulBytes() { return successfulBytes.sum(); }
+    public long getFailedBatches() { return failedBatches.sum(); }
+    public long getFailedRows() { return failedRows.sum(); }
+    public long getTotalLatencyNanos() { return totalLatencyNanos.sum(); }
+    
+    public double getAverageLatencyMs() {
+        long successBatches = successfulBatches.sum();
+        if (successBatches == 0) return 0;
+        return (double) totalLatencyNanos.sum() / successBatches / 1_000_000.0;
     }
 }

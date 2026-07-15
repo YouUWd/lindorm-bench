@@ -1,8 +1,4 @@
 package com.lindorm.bench.write;
 
-public record WriteRow(
-    String deviceId,
-    String region,
-    long time,
-    double[] fields
-) {}
+public record WriteRow(String id, long time, String[] fields) {
+}
