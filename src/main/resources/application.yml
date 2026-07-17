@@ -1,34 +1,42 @@
+server:
+  port: 8080
+
 spring:
-  application:
-    name: lindorm-bench
   threads:
     virtual:
       enabled: true
-  main:
-    web-application-type: none
+  application:
+    name: lindorm-bench
+  datasource:
+    url: jdbc:mysql://192.168.60.101:3306/lindorm_bench?useUnicode=true&characterEncoding=utf-8&useSSL=false&serverTimezone=Asia/Shanghai
+    username: root
+    password: jdec_platform123
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      maximum-pool-size: 8
+      minimum-idle: 4
 
-management:
-  endpoints:
-    web:
-      exposure:
-        include: health,info,metrics,prometheus
-
-lindorm:
-  bench:
-    jdbc-url: "jdbc:lindorm:tsdb:url=http://xxx.lindorm.rds.aliyuncs.com:8242"
-    table-count: 4
-    duration-seconds: 60
-    schema:
-      auto-create-tables: true
-    write:
-      producer-threads: 4
-      consumer-threads: 24
-      batch-size: 10
-      payload-size-bytes: 10240  # 10KB
-      field-count: 5            # 5 columns * 10KB = 50KB per row
-      target-qps: -1            # -1: max speed, no limit
-    pool:
-      max-size: 32
-      min-idle: 4
-      connection-timeout-ms: 30000
-      max-lifetime-ms: 1800000
+app:
+  # Which consumer to run: 'mock' (reads from file) or 'emqx' (connects to MQTT broker)
+  consumer:
+    type: mock
+    
+  # The path to the mock file for testing
+  mock-file-path: e:/study/lindorm-bench/otherLog.log.2026-07-13
+  
+  # Lindorm TSDB configurations
+  lindorm:
+    tsdb:
+      writer-type: http # 'http' or 'native'
+      url: http://ld-bp118x178f669j470-proxy-tsdb-pub.lindorm.rds.aliyuncs.com:8242
+      username: root
+      password: ""
+      database: default
+      
+  # EMQX configurations (for later use)
+  mqtt:
+    broker-url: tcp://localhost:1883
+    client-id: lindorm-gateway-1
+    topic: devices/+/data
+    username: admin
+    password: public
