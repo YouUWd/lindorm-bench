@@ -27,11 +27,11 @@ app:
   # Lindorm TSDB configurations
   lindorm:
     tsdb:
-      writer-type: http # 'http' or 'native'
+      writer-type: http # 'http' or 'native' or 'dry-run'
       url: http://ld-bp118x178f669j470-proxy-tsdb-pub.lindorm.rds.aliyuncs.com:8242
       username: root
       password: ""
-      database: default
+      database: jdec
       
   # EMQX configurations (for later use)
   mqtt:

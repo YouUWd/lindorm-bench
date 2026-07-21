@@ -22,12 +22,21 @@ public class MysqlStateChangeLogger implements StateChangeLogger {
     private final BlockingQueue<StateLogEntry> queue;
     private final Thread workerThread;
     
+    private final String writerType;
     private volatile boolean running = true;
     private static final int BATCH_SIZE = 500;
 
-    public MysqlStateChangeLogger(JdbcTemplate jdbcTemplate) {
+    public MysqlStateChangeLogger(JdbcTemplate jdbcTemplate, 
+                                  @org.springframework.beans.factory.annotation.Value("${app.lindorm.tsdb.writer-type:}") String writerType) {
         this.jdbcTemplate = jdbcTemplate;
+        this.writerType = writerType;
         this.queue = new LinkedBlockingQueue<>(100000);
+        
+        if ("dry-run".equalsIgnoreCase(writerType)) {
+            this.workerThread = null;
+            log.info("Dry-run mode detected. MysqlStateChangeLogger is running in NO-OP mode (no MySQL writes).");
+            return;
+        }
         
         // Initialize schema
         try {
@@ -77,7 +86,7 @@ public class MysqlStateChangeLogger implements StateChangeLogger {
 
     @Override
     public void logStateChanges(String deviceId, long timestamp, Map<String, Object> changedStates) {
-        if (changedStates == null || changedStates.isEmpty()) {
+        if ("dry-run".equalsIgnoreCase(writerType) || changedStates == null || changedStates.isEmpty()) {
             return;
         }
 
@@ -129,10 +138,15 @@ public class MysqlStateChangeLogger implements StateChangeLogger {
     
     @PreDestroy
     public void stop() {
+        if ("dry-run".equalsIgnoreCase(writerType)) {
+            return;
+        }
         log.info("Shutting down MysqlStateChangeLogger. Queue remaining: {}", queue.size());
         this.running = false;
         try {
-            this.workerThread.join(10000); // Wait up to 10s to drain remaining items
+            if (this.workerThread != null) {
+                this.workerThread.join(10000); // Wait up to 10s to drain remaining items
+            }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }

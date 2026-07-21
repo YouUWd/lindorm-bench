@@ -20,12 +20,16 @@ public class FileMockConsumer implements MqttMessageConsumer {
 
     private final String filePath;
     private final IngestionPipeline pipeline;
+    private final org.springframework.context.ConfigurableApplicationContext context;
     private final Thread workerThread;
     private volatile boolean running = false;
 
-    public FileMockConsumer(@Value("${app.mock-file-path}") String filePath, IngestionPipeline pipeline) {
+    public FileMockConsumer(@Value("${app.mock-file-path}") String filePath, 
+                            IngestionPipeline pipeline,
+                            org.springframework.context.ConfigurableApplicationContext context) {
         this.filePath = filePath;
         this.pipeline = pipeline;
+        this.context = context;
         this.workerThread = Thread.ofVirtual().name("FileMockConsumerThread").unstarted(this::consumeFile);
     }
 
@@ -89,5 +93,9 @@ public class FileMockConsumer implements MqttMessageConsumer {
         
         long endTime = System.currentTimeMillis();
         log.info("FileMockConsumer finished reading. Processed {} payloads in {} ms", count, (endTime - startTime));
+        
+        // Gracefully close application context to trigger PreDestroy and shut down JVM
+        log.info("Initiating graceful shutdown...");
+        context.close();
     }
 }
