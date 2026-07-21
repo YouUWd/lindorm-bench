@@ -17,7 +17,11 @@ spring:
       minimum-idle: 4
 
 app:
-  # Which consumer to run: 'mock' (reads from file) or 'emqx' (connects to MQTT broker)
+  # Global memory buffer for producer-consumer pipeline
+  buffer:
+    queue-size: 2000000
+    
+  # Which consumer to run: 'mock' (reads from file), 'emqx' (connects to MQTT broker), or 'influxdb' (migrates from InfluxDB)
   consumer:
     type: mock
     
@@ -32,6 +36,10 @@ app:
       username: root
       password: ""
       database: jdec
+      table: device_metrics
+      # Write Tuning Parameters
+      max-concurrent-requests: 100
+      batch-size: 20000
       
   # EMQX configurations (for later use)
   mqtt:
@@ -40,3 +48,21 @@ app:
     topic: devices/+/data
     username: admin
     password: public
+
+  # InfluxDB Migration configurations
+  influxdb:
+    url: https://ts-bp1q6ba6l62nbkt4w.influxdata.rds.aliyuncs.com:3242
+    username: user_jiuding
+    password: Aa123456_root=
+    database: jiuding
+    retention-policy: autogen
+    gzip: true
+    connect-timeout: 10
+    read-timeout: 30
+    write-timeout: 10
+    migration:
+      measurements: '*'
+      start-time: '2026-01-01T00:00:00Z'
+      end-time: '2026-01-01T00:01:00Z'
+      chunk-duration-hours: 24
+      checkpoint-file: e:/study/lindorm-bench/migration_checkpoint.json

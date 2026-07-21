@@ -11,7 +11,11 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.util.zip.GZIPOutputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -32,6 +36,7 @@ public class LindormTsdbHttpWriter implements MetricsWriter {
     private final HttpClient httpClient;
     private final String writeUrl;
     private final String authHeader;
+    private final String targetTable;
     
     private final BlockingQueue<String> queue;
     private final Thread workerThread;
@@ -45,18 +50,20 @@ public class LindormTsdbHttpWriter implements MetricsWriter {
     private final AtomicLong totalWritten = new AtomicLong(0);
 
     public LindormTsdbHttpWriter(
+            @Value("${app.buffer.queue-size:2000000}") int queueSize,
             @Value("${app.lindorm.tsdb.url}") String tsdbUrl,
             @Value("${app.lindorm.tsdb.database}") String database,
             @Value("${app.lindorm.tsdb.username}") String username,
             @Value("${app.lindorm.tsdb.password}") String password,
-            @Value("${app.lindorm.tsdb.max-concurrent-requests:50}") int maxConcurrentRequests,
-            @Value("${app.lindorm.tsdb.batch-size:1000}") int batchSize) {
-            
+            @Value("${app.lindorm.tsdb.max-concurrent-requests:100}") int maxConcurrentRequests,
+            @Value("${app.lindorm.tsdb.batch-size:20000}") int batchSize,
+            @Value("${app.lindorm.tsdb.table:device_metrics}") String targetTable) {
+        this.queue = new LinkedBlockingQueue<>(queueSize); // Backpressure queue
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(10))
                 .build();
-                
         this.writeUrl = tsdbUrl + "/api/v2/write?db=" + database;
+        this.targetTable = targetTable;
         if (password == null || password.isEmpty()) {
             this.authHeader = null; // No auth needed or empty
         } else {
@@ -66,7 +73,6 @@ public class LindormTsdbHttpWriter implements MetricsWriter {
         this.maxConcurrentRequests = new Semaphore(maxConcurrentRequests);
         this.batchSize = batchSize;
         
-        this.queue = new LinkedBlockingQueue<>(100000); // Backpressure queue
         this.workerThread = Thread.ofVirtual().name("TsdbWriterThread").start(this::processQueue);
     }
 
@@ -76,41 +82,56 @@ public class LindormTsdbHttpWriter implements MetricsWriter {
             return;
         }
 
-        // Build InfluxDB Line Protocol: measurement,tags fields timestamp
-        StringBuilder sb = new StringBuilder();
-        sb.append("device_metrics").append(",id=").append(deviceId).append(" ");
-        
-        boolean first = true;
-        for (Map.Entry<String, Object> entry : metrics.entrySet()) {
-            if (!first) {
-                sb.append(",");
-            }
-            sb.append(entry.getKey()).append("=").append(entry.getValue());
-            first = false;
-        }
-        
-        // Line protocol expects nanoseconds or we can specify precision=ms in url, 
-        // assuming default ns, we multiply timestamp by 1,000,000 (if timestamp is ms)
-        // Wait, lindorm API supports precision=ms. Let's assume the timestamp is in seconds or ms.
-        // For safety, just append the raw timestamp. The user's timestamp is in seconds (e.g. 1781187645) 
-        // Or ms? 1w.txt had '1781187645', which is seconds. Line protocol needs nanoseconds by default.
-        // So let's multiply by 1,000,000,000 if it's seconds. But let's just leave it as is or append precision in URL.
-        // If we don't append timestamp, Lindorm will use server time. Let's just use the timestamp * 1000000000.
-        // Actually, let's just append the timestamp as is, if the user was using ms, we'd adjust it. 
-        // Let's assume ms based on System.currentTimeMillis() fallback. So * 1_000_000.
-        
         long tsNanos = timestamp * 1_000_000L;
         if (timestamp < 10000000000L) { // Probably seconds
             tsNanos = timestamp * 1_000_000_000L;
         }
-        
-        sb.append(" ").append(tsNanos);
-        
+
+        for (Map.Entry<String, Object> entry : metrics.entrySet()) {
+            String metricName = entry.getKey();
+            Object val = entry.getValue();
+            if (val == null) continue;
+
+            StringBuilder sb = new StringBuilder(this.targetTable);
+            sb.append(",id=").append(escapeKey(deviceId));
+            sb.append(",metric=").append(escapeKey(metricName));
+            sb.append(" ");
+
+            if (val instanceof Number) {
+                sb.append("v=").append(val);
+            } else if (val instanceof Boolean) {
+                sb.append("v=").append(((Boolean) val) ? 1.0 : 0.0);
+            } else {
+                sb.append("s=\"").append(val.toString().replace("\"", "\\\"")).append("\"");
+            }
+            
+            sb.append(" ").append(tsNanos);
+
+            try {
+                queue.put(sb.toString()); // Block if queue is full instead of dropping
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                log.warn("Interrupted while waiting to enqueue metrics for device: {}", deviceId);
+                break;
+            }
+        }
+    }
+
+    private String escapeKey(String key) {
+        if (key == null) return "null";
+        return key.replace(",", "\\,").replace("=", "\\=").replace(" ", "\\ ");
+    }
+
+    @Override
+    public void writeLineProtocol(String lineProtocol) {
+        if (lineProtocol == null || lineProtocol.trim().isEmpty()) {
+            return;
+        }
         try {
-            queue.put(sb.toString()); // Block if queue is full instead of dropping
+            queue.put(lineProtocol);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            log.warn("Interrupted while waiting to enqueue metrics for device: {}", deviceId);
+            log.warn("Interrupted while waiting to enqueue line protocol");
         }
     }
     
@@ -130,10 +151,13 @@ public class LindormTsdbHttpWriter implements MetricsWriter {
                         payload.append(l).append("\n");
                     }
                     
+                    byte[] compressedPayload = gzip(payload.toString());
+                    
                     HttpRequest.Builder requestBuilder = HttpRequest.newBuilder()
                             .uri(URI.create(writeUrl))
                             .header("Content-Type", "text/plain")
-                            .POST(HttpRequest.BodyPublishers.ofString(payload.toString()));
+                            .header("Content-Encoding", "gzip")
+                            .POST(HttpRequest.BodyPublishers.ofByteArray(compressedPayload));
                     
                     if (authHeader != null) {
                         requestBuilder.header("Authorization", authHeader);
@@ -169,6 +193,14 @@ public class LindormTsdbHttpWriter implements MetricsWriter {
                 batch.clear();
             }
         }
+    }
+    
+    private byte[] gzip(String data) throws IOException {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream(data.length());
+        try (GZIPOutputStream gzip = new GZIPOutputStream(bos)) {
+            gzip.write(data.getBytes(StandardCharsets.UTF_8));
+        }
+        return bos.toByteArray();
     }
     
     @PreDestroy

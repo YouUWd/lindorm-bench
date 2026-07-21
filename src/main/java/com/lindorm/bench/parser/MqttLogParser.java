@@ -12,7 +12,6 @@ import com.fasterxml.jackson.databind.json.JsonMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import com.lindorm.bench.service.RoutingRuleService;
 import com.lindorm.bench.service.SalvageRuleService;
 
 import java.util.regex.Matcher;
@@ -33,11 +32,9 @@ public class MqttLogParser {
             .enable(JsonReadFeature.ALLOW_LEADING_ZEROS_FOR_NUMBERS)
             .build();
             
-    private final RoutingRuleService routingRuleService;
     private final SalvageRuleService salvageRuleService;
 
-    public MqttLogParser(RoutingRuleService routingRuleService, SalvageRuleService salvageRuleService) {
-        this.routingRuleService = routingRuleService;
+    public MqttLogParser(SalvageRuleService salvageRuleService) {
         this.salvageRuleService = salvageRuleService;
     }
 
@@ -80,7 +77,6 @@ public class MqttLogParser {
         long timestamp = rt != null ? rt.longValue() : System.currentTimeMillis();
 
         Map<String, Object> metrics = new HashMap<>();
-        Map<String, Object> states = new HashMap<>();
         
         for (Map.Entry<String, Object> entry : root.entrySet()) {
             String key = entry.getKey();
@@ -90,39 +86,26 @@ public class MqttLogParser {
             }
             
             Object value = entry.getValue();
-            String forcedDest = routingRuleService.getTargetDestination(key);
-            
-            if ("MYSQL_STATE".equals(forcedDest)) {
-                states.put(key, value != null ? value.toString() : null);
-            } else if ("TSDB_METRIC".equals(forcedDest) && value instanceof Number n) {
-                metrics.put(key, n);
-            } else {
-                // Default fallback logic
-                switch (value) {
-                    case Number n -> metrics.put(key, n);
-                    case String s -> states.put(key, s);
-                    case Boolean b -> states.put(key, b);
-                    case null -> {} // Skip nulls
-                    default -> states.put(key, value.toString()); // Complex objects stringified
-                }
+            if (value != null) {
+                metrics.put(key, value);
             }
         }
         
-        return new ParsedPayload(deviceId, timestamp, metrics, states);
+        return new ParsedPayload(deviceId, timestamp, metrics);
     }
     
     private ParsedPayload handleDeadLetter(String jsonPayload, Exception e) {
-        // Dead letter payload: Do not discard! Extract id and store the raw payload into MySQL state log.
+        // Dead letter payload: Do not discard! Extract id and store the raw payload into Lindorm
         try {
             Matcher m = DEVICE_ID_PATTERN.matcher(jsonPayload);
             String deviceId = m.find() ? m.group(1) : "UNKNOWN";
             
-            Map<String, Object> states = new HashMap<>();
-            states.put("_raw_malformed_payload", jsonPayload);
-            states.put("_parse_error", e.getMessage());
+            Map<String, Object> metrics = new HashMap<>();
+            metrics.put("_raw_malformed_payload", jsonPayload);
+            metrics.put("_parse_error", e.getMessage());
             
-            // Return parsed payload with empty metrics, but populated states for MySQL Dead Letter
-            return new ParsedPayload(deviceId, System.currentTimeMillis(), new HashMap<>(), states);
+            // Return parsed payload with populated metrics for TSDB
+            return new ParsedPayload(deviceId, System.currentTimeMillis(), metrics);
         } catch (Exception fallbackErr) {
             log.error("Critically failed to process dead letter payload: {}", jsonPayload, fallbackErr);
             return null;

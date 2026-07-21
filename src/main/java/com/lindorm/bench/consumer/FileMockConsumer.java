@@ -85,7 +85,6 @@ public class FileMockConsumer implements MqttMessageConsumer {
             log.info(" - Total JSON payloads extracted (due to line splitting/粘包): {}", count);
             log.info(" - Total points sent to TSDB: {}", pipeline.getTsdbPointsCount());
             log.info(" - Total metric fields processed: {}", pipeline.getMetricFieldsCount());
-            log.info(" - Total state fields processed: {}", pipeline.getStateFieldsCount());
             log.info(" - Total time taken: {} ms", duration);
         } catch (IOException e) {
             log.error("Failed to read mock file: {}", filePath, e);
