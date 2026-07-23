@@ -1,6 +1,7 @@
 package com.lindorm.bench.writer;
 
 import com.lindorm.bench.spi.MetricsWriter;
+import com.lindorm.bench.spi.MetricTask;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -20,6 +21,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
@@ -38,7 +41,7 @@ public class LindormTsdbHttpWriter implements MetricsWriter {
     private final String authHeader;
     private final String targetTable;
     
-    private final BlockingQueue<String> queue;
+    private final BlockingQueue<MetricTask> queue;
     private final Thread workerThread;
     private volatile boolean running = true;
     
@@ -108,7 +111,7 @@ public class LindormTsdbHttpWriter implements MetricsWriter {
             sb.append(" ").append(tsNanos);
 
             try {
-                queue.put(sb.toString()); // Block if queue is full instead of dropping
+                queue.put(new MetricTask(sb.toString(), new CompletableFuture<>())); 
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 log.warn("Interrupted while waiting to enqueue metrics for device: {}", deviceId);
@@ -124,31 +127,90 @@ public class LindormTsdbHttpWriter implements MetricsWriter {
 
     @Override
     public void writeLineProtocol(String lineProtocol) {
+        writeLineProtocolAsync(lineProtocol);
+    }
+    
+    @Override
+    public CompletableFuture<Void> writeLineProtocolAsync(String lineProtocol) {
         if (lineProtocol == null || lineProtocol.trim().isEmpty()) {
-            return;
+            return CompletableFuture.completedFuture(null);
         }
+        CompletableFuture<Void> future = new CompletableFuture<>();
         try {
-            queue.put(lineProtocol);
+            queue.put(new MetricTask(lineProtocol, future));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             log.warn("Interrupted while waiting to enqueue line protocol");
+            future.completeExceptionally(e);
         }
+        return future;
+    }
+
+    @Override
+    public CompletableFuture<Void> writeBatchAsync(List<String> batch) {
+        if (batch == null || batch.isEmpty()) {
+            return CompletableFuture.completedFuture(null);
+        }
+        
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                StringBuilder payload = new StringBuilder();
+                for (String l : batch) {
+                    payload.append(l).append("\n");
+                }
+                
+                byte[] compressedPayload = gzip(payload.toString());
+                
+                HttpRequest.Builder requestBuilder = HttpRequest.newBuilder()
+                        .uri(URI.create(writeUrl))
+                        .header("Content-Type", "text/plain")
+                        .header("Content-Encoding", "gzip")
+                        .timeout(Duration.ofSeconds(30))
+                        .POST(HttpRequest.BodyPublishers.ofByteArray(compressedPayload));
+                
+                if (authHeader != null) {
+                    requestBuilder.header("Authorization", authHeader);
+                }
+                        
+                HttpRequest request = requestBuilder.build();
+                maxConcurrentRequests.acquire();
+                
+                HttpResponse<String> response;
+                try {
+                    response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+                } finally {
+                    maxConcurrentRequests.release();
+                }
+                
+                if (response.statusCode() >= 300) {
+                    log.error("Failed to write batch to Lindorm TSDB: HTTP {} - {}", response.statusCode(), response.body());
+                    throw new RuntimeException("Lindorm HTTP " + response.statusCode() + ": " + response.body());
+                }
+                
+                long total = totalWritten.addAndGet(batch.size());
+                log.info("Directly wrote {} metrics to Lindorm TSDB. Total: {}", batch.size(), total);
+                return null;
+            } catch (Exception e) {
+                log.error("Failed to write batch", e);
+                throw new RuntimeException(e);
+            }
+        }, Executors.newVirtualThreadPerTaskExecutor());
     }
     
     private void processQueue() {
-        List<String> batch = new ArrayList<>(batchSize);
+        List<MetricTask> batch = new ArrayList<>(batchSize);
         
         while (running || !queue.isEmpty()) {
             try {
-                String item;
+                MetricTask item;
                 while (batch.size() < batchSize && (item = queue.poll(1, TimeUnit.SECONDS)) != null) {
                     batch.add(item);
                 }
                 
                 if (!batch.isEmpty()) {
                     StringBuilder payload = new StringBuilder();
-                    for (String l : batch) {
-                        payload.append(l).append("\n");
+                    for (MetricTask l : batch) {
+                        payload.append(l.getPayload()).append("\n");
                     }
                     
                     byte[] compressedPayload = gzip(payload.toString());
@@ -157,40 +219,57 @@ public class LindormTsdbHttpWriter implements MetricsWriter {
                             .uri(URI.create(writeUrl))
                             .header("Content-Type", "text/plain")
                             .header("Content-Encoding", "gzip")
+                            .timeout(Duration.ofSeconds(30))
                             .POST(HttpRequest.BodyPublishers.ofByteArray(compressedPayload));
                     
                     if (authHeader != null) {
                         requestBuilder.header("Authorization", authHeader);
                     }
                             
-                    // Capture batch size for logging
                     int currentBatchSize = batch.size();
+                    HttpRequest request = requestBuilder.build();
                     
-                    // Acquire a permit to prevent spawning unlimited async requests when the server is unresponsive
+                    // Copy batch so we can clear the original for the next loop iteration
+                    final List<MetricTask> currentBatch = new ArrayList<>(batch);
+                    batch.clear();
+                    
                     maxConcurrentRequests.acquire();
-                            
-                    // Use sendAsync for high concurrency non-blocking I/O
-                    httpClient.sendAsync(requestBuilder.build(), HttpResponse.BodyHandlers.ofString())
+                    
+                    httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString())
                             .whenComplete((response, error) -> {
-                                maxConcurrentRequests.release(); // Always release permit
+                                maxConcurrentRequests.release();
+                                
                                 if (error != null) {
-                                    log.error("Async IO Exception while writing to Lindorm TSDB (Check Aliyun Whitelist / Network Reachability)", error);
-                                } else if (response != null && response.statusCode() >= 300) {
+                                    log.error("Network IO Exception while writing to Lindorm TSDB", error);
+                                    failBatch(currentBatch, error);
+                                } else if (response.statusCode() >= 300) {
                                     log.error("Failed to write to Lindorm TSDB: HTTP {} - {}", response.statusCode(), response.body());
+                                    failBatch(currentBatch, new RuntimeException("Lindorm HTTP " + response.statusCode() + ": " + response.body()));
                                 } else {
                                     long total = totalWritten.addAndGet(currentBatchSize);
-                                    log.info("Successfully wrote {} metrics to Lindorm TSDB via HTTP. Queue remaining: {}. Total written so far: {}", currentBatchSize, queue.size(), total);
+                                    log.info("Successfully wrote {} metrics to Lindorm TSDB. Total: {}", currentBatchSize, total);
+                                    for (MetricTask task : currentBatch) {
+                                        if (task.getFuture() != null) {
+                                            task.getFuture().complete(null);
+                                        }
+                                    }
                                 }
                             });
-                            
-                    batch.clear();
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 break;
             } catch (Exception e) {
-                log.error("Exception while processing TSDB HTTP queue", e);
-                batch.clear();
+                log.error("Unexpected exception while processing TSDB HTTP queue", e);
+                batch.clear(); // clear bad items on unexpected serialization error
+            }
+        }
+    }
+    
+    private void failBatch(List<MetricTask> batch, Throwable error) {
+        for (MetricTask task : batch) {
+            if (task.getFuture() != null) {
+                task.getFuture().completeExceptionally(error);
             }
         }
     }

@@ -8,7 +8,7 @@ spring:
   application:
     name: lindorm-bench
   datasource:
-    url: jdbc:mysql://192.168.60.101:3306/lindorm_bench?useUnicode=true&characterEncoding=utf-8&useSSL=false&serverTimezone=Asia/Shanghai
+    url: jdbc:mysql://192.168.60.101:3306/lindorm_bench?useUnicode=true&characterEncoding=utf-8&useSSL=false&serverTimezone=Asia/Shanghai&rewriteBatchedStatements=true
     username: root
     password: jdec_platform123
     driver-class-name: com.mysql.cj.jdbc.Driver
@@ -19,11 +19,11 @@ spring:
 app:
   # Global memory buffer for producer-consumer pipeline
   buffer:
-    queue-size: 2000000
+    queue-size: 50000
     
   # Which consumer to run: 'mock' (reads from file), 'emqx' (connects to MQTT broker), or 'influxdb' (migrates from InfluxDB)
   consumer:
-    type: mock
+    type: influxdb
     
   # The path to the mock file for testing
   mock-file-path: e:/study/lindorm-bench/otherLog.log.2026-07-13
@@ -36,7 +36,7 @@ app:
       username: root
       password: ""
       database: jdec
-      table: device_metrics
+      table: influxdb_device_metrics
       # Write Tuning Parameters
       max-concurrent-requests: 100
       batch-size: 20000
@@ -51,18 +51,20 @@ app:
 
   # InfluxDB Migration configurations
   influxdb:
-    url: https://ts-bp1q6ba6l62nbkt4w.influxdata.rds.aliyuncs.com:3242
+    url: http://192.168.60.251:8086
     username: user_jiuding
     password: Aa123456_root=
-    database: jiuding
+    database: jiuding_2025
     retention-policy: autogen
     gzip: true
     connect-timeout: 10
     read-timeout: 30
     write-timeout: 10
     migration:
-      measurements: '*'
-      start-time: '2026-01-01T00:00:00Z'
-      end-time: '2026-01-01T00:01:00Z'
-      chunk-duration-hours: 24
+      measurements: 'device_msg*'
+      device-tag: id
+      start-time: '2025-01-01 00:00:00'
+      end-time: '2025-01-02 00:00:00'
+      chunk-duration-hours: 1
+      max-concurrent-queries: 100
       checkpoint-file: e:/study/lindorm-bench/migration_checkpoint.json
