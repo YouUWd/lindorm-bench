@@ -8,7 +8,9 @@ import org.springframework.stereotype.Component;
 import org.springframework.scheduling.annotation.Scheduled;
 import jakarta.annotation.PreDestroy;
 
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.LongAdder;
 
@@ -37,6 +39,25 @@ public class DryRunMetricsWriter implements MetricsWriter {
                     .computeIfAbsent(typeName, k -> new LongAdder())
                     .increment();
         }
+    }
+
+    @Override
+    public CompletableFuture<Void> writeBatchAsync(List<String> batch) {
+        if (batch != null) {
+            totalPoints.add(batch.size());
+        }
+        return CompletableFuture.completedFuture(null);
+    }
+
+    @Override
+    public CompletableFuture<Void> writePayloadAsync(String payload, int pointsCount) {
+        totalPoints.add(pointsCount);
+        return CompletableFuture.completedFuture(null);
+    }
+
+    @Override
+    public long getTotalWritten() {
+        return totalPoints.sum();
     }
 
     @Scheduled(fixedDelay = 5000)

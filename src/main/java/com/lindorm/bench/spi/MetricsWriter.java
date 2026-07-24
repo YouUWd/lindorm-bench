@@ -4,43 +4,49 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
-public interface MetricsWriter {
-    /**
-     * Write numerical metrics to TSDB.
-     * 
-     * @param deviceId The device ID
-     * @param timestamp The timestamp of the event
-     * @param metrics The numerical metrics to write
-     */
-    void writeMetrics(String deviceId, long timestamp, Map<String, Object> metrics);
+/**
+ * TSDB 指标写入器 SPI 接口。
+ */
+public interface MetricsWriter extends AutoCloseable {
 
     /**
-     * Write raw InfluxDB Line Protocol string to TSDB.
-     * 
-     * @param lineProtocol The line protocol string
+     * 写入 KV 结构的单条/多条指标数据。
+     *
+     * @param deviceId 设备 ID
+     * @param timestamp 时间戳
+     * @param metrics 指标 Key-Value 映射
      */
-    default void writeLineProtocol(String lineProtocol) {
-        // default no-op for backward compatibility
+    default void writeMetrics(String deviceId, long timestamp, Map<String, Object> metrics) {}
+
+    /**
+     * 高性能直接批量异步写入 Line Protocol 行协议数据包。
+     *
+     * @param batch 行协议字符串列表
+     * @return CompletableFuture 异步完成句柄
+     */
+    CompletableFuture<Void> writeBatchAsync(List<String> batch);
+
+    /**
+     * 零分配极速直接异步提交拼接好的 Line Protocol 文本 Payload。
+     *
+     * @param payload 行协议大字符串
+     * @param pointsCount 该 Payload 包含的数据点总数
+     * @return CompletableFuture 异步完成句柄
+     */
+    CompletableFuture<Void> writePayloadAsync(String payload, int pointsCount);
+
+    /**
+     * 获取当前成功写入的总数据点数。
+     *
+     * @return 已写入点数
+     */
+    default long getTotalWritten() {
+        return 0;
     }
 
     /**
-     * Write raw InfluxDB Line Protocol string to TSDB and return a future that completes when the write is acknowledged.
-     * 
-     * @param lineProtocol The line protocol string
-     * @return CompletableFuture that completes on successful delivery
+     * 优雅关闭写入器资源。
      */
-    default CompletableFuture<Void> writeLineProtocolAsync(String lineProtocol) {
-        writeLineProtocol(lineProtocol);
-        return CompletableFuture.completedFuture(null);
-    }
-    
-    /**
-     * Write a batch of InfluxDB Line Protocol strings directly to TSDB, bypassing queues.
-     * 
-     * @param batch The list of line protocol strings
-     * @return CompletableFuture that completes on successful delivery
-     */
-    default CompletableFuture<Void> writeBatchAsync(List<String> batch) {
-        return CompletableFuture.completedFuture(null);
-    }
+    @Override
+    default void close() {}
 }
