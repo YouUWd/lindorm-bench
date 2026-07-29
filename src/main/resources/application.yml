@@ -1,88 +1,17 @@
 # ===================================================================
-# Lindorm TSDB 高性能数据迁移与 Benchmark 工具配置文件
+# Lindorm TSDB 高性能数据迁移与 Benchmark 主配置文件
 # ===================================================================
 
-# -------------------------------------------------------------------
-# 日志级别配置
-# -------------------------------------------------------------------
-logging:
-  level:
-    com.lindorm.bench: INFO          # 应用核心组件日志输出级别
-
-# -------------------------------------------------------------------
-# Spring Boot 核心框架配置
-# -------------------------------------------------------------------
 spring:
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:dev}   # 默认激活生产环境配置 (prod)
+
   main:
-    web-application-type: none       # 禁用 Web 容器 (纯 CLI 批处理迁移工具)
+    web-application-type: none                 # 禁用 Web 容器 (纯 CLI 批处理工具)
   threads:
     virtual:
-      enabled: true                  # 启用 Java 21 虚拟线程 (Virtual Threads) 支持
-  application:
-    name: lindorm-bench              # 应用程序名称
+      enabled: true                            # 启用 Java 21 虚拟线程支持
 
-  # -----------------------------------------------------------------
-  # MySQL 数据库连接池配置 (用于分布式断点续传 Task Chunk 元数据存储)
-  # -----------------------------------------------------------------
-  datasource:
-    # JDBC 连接 URL (开启 rewriteBatchedStatements 批量优化)
-    url: jdbc:mysql://192.168.60.101:3306/lindorm_bench?useUnicode=true&characterEncoding=utf-8&useSSL=false&serverTimezone=Asia/Shanghai&rewriteBatchedStatements=true
-    username: root                   # MySQL 数据库用户名
-    password: jdec_platform123       # MySQL 数据库密码
-    driver-class-name: com.mysql.cj.jdbc.Driver # MySQL JDBC 驱动
-    
-    # HikariCP 连接池高级性能调优
-    hikari:
-      maximum-pool-size: 20          # 连接池最大容量
-      minimum-idle: 5                # 连接池最小空闲连接数
-
-# -------------------------------------------------------------------
-# 应用自定义业务配置 (源端 InfluxDB 与 目标端 Lindorm TSDB)
-# -------------------------------------------------------------------
-app:
-  # -----------------------------------------------------------------
-  # 迁移任务全局切片控制配置 (应用级)
-  # -----------------------------------------------------------------
-  migration:
-    measurements: 'device_msg*'    # 待迁移的 Measurement 表名（支持 * 通配符匹配）
-    device-tag: id                 # 设备唯一 ID 的 Tag Key 名称
-    start-time: '2025-01-04 00:00:00' # 迁移时间窗口开始时间
-    end-time: '2025-01-31 00:00:00'   # 迁移时间窗口结束时间
-    chunk-duration-hours: 1        # 时间窗口拆分的切片粒度（小时）
-    devices-per-chunk: 10          # 单个切片打包设备数（如 10 个设备/切片）
-    max-concurrent-queries: 100    # 允许最大的并发分片拉取线程数
-    timezone: 'Asia/Shanghai'      # 时间戳解构时区
-    narrow-measurements: 'device_msg_change,*_3' # 窄表模式 Measurement 名称列表（支持逗号分隔或 * 通配符）
-
-  # -----------------------------------------------------------------
-  # 源端 InfluxDB 数据源配置
-  # -----------------------------------------------------------------
-  influxdb:
-    url: http://192.168.60.251:8086  # InfluxDB 服务端 HTTP 地址
-    username: user_jiuding           # InfluxDB 用户名
-    password: Aa123456_root=         # InfluxDB 密码
-    database: jiuding_2025           # 源数据库名称
-    gzip: false                      # 内网拉取关闭 GZIP 压缩，降低 CPU 解压开销提升吞吐
-    query-chunk-size: 5000           # 开启 HTTP Chunked 响应流分块拉取（每 5000 行吐出一批，防止 Heap OOM）
-    connect-timeout: 10              # 读取 HTTP 连接超时时间 (秒)
-    read-timeout: 60                 # 读取 HTTP 响应超时时间 (秒)
-    write-timeout: 10                # 读取 HTTP 发送超时时间 (秒)
-
-  # -----------------------------------------------------------------
-  # 目标端 Lindorm TSDB 写入配置
-  # -----------------------------------------------------------------
-  lindorm:
-    tsdb:
-      writer-type: http              # 写入模式: 'http' (正式 HTTP POST 写入) 或 'dry-run' (仅本地解析空跑)
-      url: http://ld-bp118x178f669j470-proxy-tsdb-pub.lindorm.rds.aliyuncs.com:8242 # Lindorm TSDB API 地址
-      username: root                 # Lindorm TSDB 用户名
-      password: ""                   # Lindorm TSDB 密码
-      database: jdec                 # 目标 Lindorm 数据库名称
-      table: influxdb_device_metrics # 目标 Lindorm 时序数据表名称
-      
-      # 写入高并发与批处理性能参数
-      max-concurrent-requests: 100   # 允许最大并发 HTTP 写入请求数
-      batch-size: 20000              # 单次发送给 Lindorm 的行协议最大条数
-      gzip: true                     # 跨公网写入 Lindorm 开启 GZIP 压缩（内网可设为 false）
-      connect-timeout: 10            # HTTP 建连超时时间 (秒)
-      read-timeout: 30               # HTTP 请求响应超时时间 (秒)
+logging:
+  level:
+    com.lindorm.migration: INFO

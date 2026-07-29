@@ -1,0 +1,99 @@
+# ===================================================================
+# Lindorm TSDB 高性能数据迁移与 Benchmark - 生产环境配置文件 (application-prod.yml)
+# ===================================================================
+
+logging:
+  level:
+    root: INFO
+    com.lindorm.migration: INFO
+    org.springframework.jdbc: WARN
+  file:
+    name: logs/lindorm-migration-prod.log
+  logback:
+    rollingpolicy:
+      max-file-size: 100MB
+      max-history: 30
+
+spring:
+  main:
+    web-application-type: none       # 禁用 Web 容器 (纯 CLI 批处理/后台迁移工具)
+  threads:
+    virtual:
+      enabled: true                  # 启用 Java 21 虚拟线程 (Virtual Threads) 高并发调度支持
+
+  # -----------------------------------------------------------------
+  # 任务调度元数据库 (MySQL 断点续传与分布式任务锁存储)
+  # -----------------------------------------------------------------
+  datasource:
+    url: ${MYSQL_URL:jdbc:mysql://localhost:3306/lindorm_migration?useUnicode=true&characterEncoding=utf-8&useSSL=false&serverTimezone=Asia/Shanghai&rewriteBatchedStatements=true&allowPublicKeyRetrieval=true}
+    username: ${MYSQL_USER:admin}
+    password: ${MYSQL_PASS:jdec@2026}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      maximum-pool-size: ${MYSQL_MAX_POOL:30}    # 支撑多线程并发排重与任务锁判定
+      minimum-idle: 10
+      connection-timeout: 30000
+      idle-timeout: 600000
+      max-lifetime: 1800000
+      connection-test-query: SELECT 1
+
+app:
+  # -----------------------------------------------------------------
+  # 迁移任务全局切片与并发控制配置 (生产调优版)
+  # -----------------------------------------------------------------
+  migration:
+    measurements: ${MIGRATION_MEASUREMENTS:device_msg_*}       # 支持通配符匹配多个源表 (例如 device_msg_*)
+    device-tag: ${DEVICE_TAG:id}                                # 设备唯一标识 Tag 名称
+    start-time: ${START_TIME:2026-05-01 00:00:00}              # 迁移全局起始时间
+    end-time: ${END_TIME:2026-05-01 02:00:00}                  # 迁移全局结束时间
+    timezone: ${TIMEZONE:Asia/Shanghai}
+    time-precision: ms                                         # 时间戳精度：ms (毫秒，比 ns 节约 30% 流量与存储)
+    narrow-measurements: ${NARROW_MEASUREMENTS:device_msg_change,*_3} # 标识为窄表 schema 的源表规则
+
+    # 动态切片策略配置 (根据表复杂度 C = Fields * Tags 动态调整)
+    complexity-baseline: 500          # 复杂度基准线
+    default-chunk-duration-hours: 6   # 默认切片窗口时间跨度 (6 小时)
+    min-chunk-duration-hours: 1       # 复杂表最小切片窗口 (1 小时)
+    max-chunk-duration-hours: 24      # 简单表最大切片窗口 (24 小时)
+    default-devices-per-chunk: 20     # 默认单个切片覆盖的设备数
+    min-devices-per-chunk: 5          # 复杂表单切片设备数
+    max-devices-per-chunk: 100        # 简单表单切片设备数
+
+    # 并发与反压控制 (基于 4c16g Lindorm 集群验证的黄金并发比例)
+    concurrent-producers: ${PRODUCERS:24}   # 向 InfluxDB 发起并发 Query 的线程数
+    concurrent-consumers: ${CONSUMERS:12}   # 向 Lindorm 批量写入的线程数 (12 线程防止挤爆 4核 TSCORE 节点)
+    queue-capacity: ${QUEUE_CAPACITY:1000}  # 内存 BlockingQueue 容量 (深水区缓冲反压)
+    max-retry-count: 3                      # 失败 Chunk 最大自动重试次数
+    progress-interval-seconds: 10           # 控制台/日志进度输出频率 (秒)
+
+  # -----------------------------------------------------------------
+  # 源端 InfluxDB 生产连接配置 (强制 HTTP/1.1 + 流式解压)
+  # -----------------------------------------------------------------
+  influxdb:
+    url: ${INFLUX_URL:https://ts-bp1q6ba6l62nbkt4w.influxdata.tsdb.aliyuncs.com:8086}
+    username: ${INFLUX_USER:user_jiuding}
+    password: ${INFLUX_PASS:Aa123456_root=}
+    database: ${INFLUX_DB:jiuding}
+    gzip: false                       # 内网 10GbE 环境设为 false，节省 InfluxDB 服务器 CPU 解压开销
+    query-chunk-size: 5000            # InfluxDB CSV 流式 Chunk 粒度
+    connect-timeout: 10
+    read-timeout: 120                 # 大范围查询读超时 120s
+
+  # -----------------------------------------------------------------
+  # 目标端 Lindorm TSDB 生产连接与微批写入配置 (针对 4c16g 深度优化)
+  # -----------------------------------------------------------------
+  lindorm:
+    tsdb:
+      writer-type: http               # 模式：http (正式生产写入) 或 dry-run (性能压测/空跑测试)
+      url: ${LINDORM_URL:http://ld-bp1z54537p7454143-proxy-tsdb.lindorm.rds.aliyuncs.com:8242}
+      username: ${LINDORM_USER:root}
+      password: ${LINDORM_PASS:}
+      database: ${LINDORM_DB:jdec}
+      table: ${LINDORM_TABLE:device_metrics}
+
+      # 微批打包策略 (128KB 物理包在 4核 TSCORE 节点单次处理仅需 5~8ms，避免节点限流，平滑高吞吐落盘)
+      batch-size: 2000                # 单次写入数据行数上限 (Lindorm 硬限制 2000 行)
+      max-batch-bytes: 131072         # 单次 HTTP Body 字节上限 (128KB 黄金微批大小)
+      gzip: true                      # 公网/跨机房写入必须开启 GZIP，节省 80%+ 跨网段带宽
+      connect-timeout: 10
+      read-timeout: 60
