@@ -1,5 +1,5 @@
 # ===================================================================
-# Lindorm TSDB 数据迁移工具 Dockerfile (直接使用本地 target/ 下的 Jar 包)
+# Lindorm vs InfluxDB 读性能对比测试平台 Dockerfile
 # ===================================================================
 
 # 使用 Eclipse Temurin 官方 JDK 21 基础镜像 (Ubuntu Jammy)
@@ -16,13 +16,16 @@ RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
 ENV SPRING_PROFILES_ACTIVE=prod
 
 # JVM 参数设置 (G1 垃圾回收器 + 针对 2G~4G 容器内存优化)
-ENV JAVA_OPTS="-Xms2g -Xmx2g -XX:+UseG1GC -XX:+UseStringDeduplication -Dfile.encoding=UTF-8"
+ENV JAVA_OPTS="-Xms1g -Xmx2g -XX:+UseG1GC -XX:+UseStringDeduplication -Dfile.encoding=UTF-8"
 
 # 直接将上传到 target/ 目录下的 jar 包复制进镜像
 COPY target/lindorm-bench-*.jar /app/app.jar
 
+# 暴露 8080 Web 端口
+EXPOSE 8080
+
 # 挂载物理日志目录
 VOLUME /app/logs
 
-# 启动容器
+# 启动容器 (保持 Web 容器运行在 8080 端口，激活 prod 配置)
 ENTRYPOINT ["sh", "-c", "java $JAVA_OPTS -jar /app/app.jar --spring.profiles.active=${SPRING_PROFILES_ACTIVE}"]

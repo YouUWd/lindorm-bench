@@ -6,8 +6,8 @@
 CDIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 cd "$CDIR"
 
-IMAGE_NAME="lindorm-migration:latest"
-CONTAINER_NAME="lindorm-migration"
+IMAGE_NAME="lindorm-bench-read:latest"
+CONTAINER_NAME="lindorm-bench-read"
 
 echo "================================================="
 echo " 🐳 正在构建 Docker 镜像 [$IMAGE_NAME] ..."
