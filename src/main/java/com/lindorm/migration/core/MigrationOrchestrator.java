@@ -3,6 +3,7 @@ package com.lindorm.migration.core;
 import com.lindorm.migration.config.AppProperties;
 import com.lindorm.migration.model.MigrationChunk;
 import com.lindorm.migration.model.WriteBatch;
+import com.lindorm.migration.monitor.MigrationMetrics;
 import com.lindorm.migration.monitor.MigrationMonitor;
 import com.lindorm.migration.producer.InfluxQueryService;
 import com.lindorm.migration.producer.LineProtocolConverter;
@@ -19,9 +20,12 @@ import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * 迁移编排器：统领生产者与消费者的流转。
@@ -39,13 +43,13 @@ public class MigrationOrchestrator {
     private final InfluxQueryService influxQueryService;
     private final LineProtocolConverter lineProtocolConverter;
     private final LindormWriteService lindormWriteService;
+    private final MigrationMonitor monitor;
 
     // 虚拟线程池
     private final ExecutorService executorService;
     
     // 并发控制
     private final Semaphore producerSemaphore;
-    private final Semaphore consumerSemaphore;
     
     // 数据传输队列
     private final BlockingQueue<WriteBatch> queue;
@@ -54,6 +58,7 @@ public class MigrationOrchestrator {
     private Thread masterThread;
     
     private final ApplicationContext applicationContext;
+    private final List<Pattern> narrowPatterns;
 
     public MigrationOrchestrator(AppProperties config,
                                  ChunkManager chunkManager,
@@ -67,11 +72,22 @@ public class MigrationOrchestrator {
         this.influxQueryService = influxQueryService;
         this.lineProtocolConverter = lineProtocolConverter;
         this.lindormWriteService = lindormWriteService;
+        this.monitor = monitor;
         this.applicationContext = applicationContext;
+
+        String narrowStrs = config.getMigration().getNarrowMeasurements();
+        if (narrowStrs != null && !narrowStrs.trim().isEmpty()) {
+            this.narrowPatterns = Arrays.stream(narrowStrs.split(","))
+                    .map(String::trim)
+                    .filter(s -> !s.isEmpty())
+                    .map(s -> Pattern.compile(s.replace("*", ".*")))
+                    .collect(Collectors.toList());
+        } else {
+            this.narrowPatterns = Collections.emptyList();
+        }
 
         this.executorService = Executors.newVirtualThreadPerTaskExecutor();
         this.producerSemaphore = new Semaphore(config.getMigration().getConcurrentProducers());
-        this.consumerSemaphore = new Semaphore(config.getMigration().getConcurrentConsumers());
         this.queue = new LinkedBlockingQueue<>(config.getMigration().getQueueCapacity());
 
         monitor.registerQueue(this.queue);
@@ -81,6 +97,7 @@ public class MigrationOrchestrator {
      * 启动主控循环，不断从 MySQL 拉取待执行的 Chunk 分发给 Producer。
      */
     public void start() {
+        monitor.start();
         masterThread = new Thread(this::runMasterLoop, "Migration-Master");
         masterThread.start();
         
@@ -92,13 +109,25 @@ public class MigrationOrchestrator {
 
     private void runMasterLoop() {
         log.info("Migration Master started.");
+        long startTimeMs = System.currentTimeMillis();
         while (running.get()) {
             try {
                 // 批量拉取
                 List<MigrationChunk> chunks = chunkManager.pollPendingTasks(config.getMigration().getConcurrentProducers());
                 if (chunks.isEmpty()) {
                     if (chunkManager.isAllTasksFinished()) {
-                        log.info("ALL MIGRATION TASKS COMPLETED. Exiting application...");
+                        long durationSec = Math.max(1, (System.currentTimeMillis() - startTimeMs) / 1000);
+                        long rawRows = MigrationMetrics.RAW_INFLUX_ROWS.sum();
+                        long readPoints = MigrationMetrics.PRODUCER_POINTS.sum();
+                        long writtenPoints = MigrationMetrics.CONSUMER_POINTS.sum();
+                        double avgSpeed = (double) writtenPoints / durationSec;
+                        long hours = durationSec / 3600;
+                        long minutes = (durationSec % 3600) / 60;
+                        long seconds = durationSec % 60;
+
+                        log.info(String.format("ALL MIGRATION TASKS COMPLETED in %02dh %02dm %02ds | Raw Rows: %,d | Read Points: %,d | Written Points: %,d | Avg Speed: %,.0f pts/s. Exiting application...",
+                                hours, minutes, seconds, rawRows, readPoints, writtenPoints, avgSpeed));
+                        
                         // Trigger async shutdown to allow current loop to break cleanly
                         new Thread(() -> SpringApplication.exit(applicationContext, () -> 0)).start();
                         break;
@@ -166,52 +195,59 @@ public class MigrationOrchestrator {
             // 记录解析行数
             long[] parsedRows = new long[1];
             
-            // 1. InfluxDB 提取与解析入队
-            influxQueryService.queryCsvStream(sql, chunk.getQueryChunkSize(), is -> {
-                try {
-                    parsedRows[0] = lineProtocolConverter.convertAndEnqueue(
-                            is, chunk.getId(), isNarrow, queue, batchFutures);
-                } catch (Exception e) {
-                    throw new RuntimeException("Convert stream failed", e);
+            boolean semaphoreReleased = false;
+            try {
+                // 1. InfluxDB 提取与解析入队
+                influxQueryService.queryCsvStream(sql, chunk.getQueryChunkSize(), is -> {
+                    try {
+                        parsedRows[0] = lineProtocolConverter.convertAndEnqueue(
+                                is, chunk.getId(), isNarrow, queue, batchFutures);
+                    } catch (Exception e) {
+                        throw new RuntimeException("Convert stream failed", e);
+                    }
+                });
+                
+                // 2. InfluxDB 提取已完成，立刻释放信号量，允许下一个 Producer 线程预读 InfluxDB 数据！
+                producerSemaphore.release();
+                semaphoreReleased = true;
+                
+                // 3. 异步监听 Lindorm 消费端写入结果
+                if (batchFutures.isEmpty()) {
+                    chunkManager.completeTask(chunk.getId(), 0);
+                    log.debug("Chunk [{}] completed (Empty data).", chunk.getId());
+                } else {
+                    CompletableFuture.allOf(batchFutures.toArray(new CompletableFuture[0]))
+                        .thenRun(() -> {
+                            chunkManager.completeTask(chunk.getId(), parsedRows[0]);
+                            log.debug("Chunk [{}] completed successfully. Rows: {}", chunk.getId(), parsedRows[0]);
+                        })
+                        .exceptionally(ex -> {
+                            log.error("Failed to process chunk [{}]", chunk.getId(), ex);
+                            chunkManager.failTask(chunk.getId(), ex.getMessage(), chunk.getRetryCount());
+                            return null;
+                        });
                 }
-            });
-            
-            // 2. InfluxDB 提取已完成，立刻释放信号量，允许下一个 Producer 线程预读 InfluxDB 数据！
-            producerSemaphore.release();
-            
-            // 3. 异步监听 Lindorm 消费端写入结果
-            if (batchFutures.isEmpty()) {
-                chunkManager.completeTask(chunk.getId(), 0);
-                log.info("Chunk [{}] completed (Empty data).", chunk.getId());
-            } else {
-                CompletableFuture.allOf(batchFutures.toArray(new CompletableFuture[0]))
-                    .thenRun(() -> {
-                        chunkManager.completeTask(chunk.getId(), parsedRows[0]);
-                        log.info("Chunk [{}] completed successfully. Rows: {}", chunk.getId(), parsedRows[0]);
-                    })
-                    .exceptionally(ex -> {
-                        log.error("Failed to process chunk [{}]", chunk.getId(), ex);
-                        chunkManager.failTask(chunk.getId(), ex.getMessage(), chunk.getRetryCount());
-                        return null;
-                    });
+            } catch (Exception e) {
+                // 发生异常时，补救通知所有尚未完成的 future，防止孤儿 Future 悬挂
+                for (CompletableFuture<Void> f : batchFutures) {
+                    if (!f.isDone()) {
+                        f.completeExceptionally(e);
+                    }
+                }
+                log.error("Failed to process chunk [{}]", chunk.getId(), e);
+                chunkManager.failTask(chunk.getId(), e.getMessage(), chunk.getRetryCount());
+                if (!semaphoreReleased) {
+                    producerSemaphore.release();
+                }
             }
-            
         } catch (Exception e) {
-            log.error("Failed to process chunk [{}]", chunk.getId(), e);
-            chunkManager.failTask(chunk.getId(), e.getMessage(), chunk.getRetryCount());
-            producerSemaphore.release();
+            log.error("Unexpected error in processChunk [{}]", chunk.getId(), e);
         }
     }
     
     private boolean isNarrowMeasurement(String measurement) {
-        String narrowStrs = config.getMigration().getNarrowMeasurements();
-        if (narrowStrs == null || narrowStrs.isEmpty()) return false;
-        
-        return Arrays.stream(narrowStrs.split(","))
-                .map(String::trim)
-                .filter(s -> !s.isEmpty())
-                .map(s -> s.replace("*", ".*"))
-                .anyMatch(measurement::matches);
+        if (narrowPatterns.isEmpty()) return false;
+        return narrowPatterns.stream().anyMatch(p -> p.matcher(measurement).matches());
     }
 
     /**
@@ -255,13 +291,8 @@ public class MigrationOrchestrator {
                     currentBytes += nextBatch.getData().length;
                 }
 
-                // 3. 信号量限制向 Lindorm 发送请求的并发数
-                consumerSemaphore.acquire();
-                try {
-                    lindormWriteService.writeBatchesAggregated(batchList);
-                } finally {
-                    consumerSemaphore.release();
-                }
+                // 3. 直接批量打盘写入 Lindorm (并发上限天然由 concurrentConsumers 控制)
+                lindormWriteService.writeBatchesAggregated(batchList);
 
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();

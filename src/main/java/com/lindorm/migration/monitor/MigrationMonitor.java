@@ -46,7 +46,6 @@ public class MigrationMonitor {
         this.queue = queue;
     }
 
-    @PostConstruct
     public void start() {
         // 每秒异步独立打印 Producer/Consumer 实时速率与瓶颈自动诊断
         scheduler.scheduleAtFixedRate(this::reportSecHeartbeat, 1, 1, TimeUnit.SECONDS);
@@ -97,7 +96,7 @@ public class MigrationMonitor {
             lastConsPoints = consNow;
             lastSecMillis = now;
         } catch (Exception e) {
-            // ignore
+            log.debug("Heartbeat report error", e);
         }
     }
 
@@ -146,7 +145,7 @@ public class MigrationMonitor {
             
             double qps = secondsPassed > 0 ? rowsDelta / secondsPassed : 0;
             
-            log.info(String.format("PROGRESS: [%.2f%%] Chunks (C:%d P:%d Proc:%d F:%d D:%d) | Total Lines: %d | Speed: %.0f points/sec",
+            log.info(String.format("PROGRESS: [%.2f%%] (Done:%,d, Pend:%,d, Run:%,d, Fail:%,d, Dead:%,d) | Rows: %,d | Speed: %,.0f pts/s",
                     progress, completedChunks, pendingChunks, processingChunks, failedChunks, deadChunks, totalRows, qps));
                     
             lastTotalRows = totalRows;

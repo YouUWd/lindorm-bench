@@ -22,10 +22,10 @@ public class AppProperties {
     // ═══════════════════════════════════════════════════════════════
     public static class Migration {
         /** 待迁移的 Measurement 通配符（支持 * 通配，如 device_msg*） */
-        private String measurements = "device_msg*";
+        private String measurements;
 
         /** 设备唯一 ID 的 Tag Key 名称 */
-        private String deviceTag = "id";
+        private String deviceTag;
 
         /** 迁移时间窗口开始时间（格式: yyyy-MM-dd HH:mm:ss） */
         private String startTime;
@@ -34,52 +34,52 @@ public class AppProperties {
         private String endTime;
 
         /** 默认切片时间粒度（小时），实际值由动态切分算法决定 */
-        private int defaultChunkDurationHours = 6;
+        private int defaultChunkDurationHours;
 
         /** 最小切片时间粒度（小时） */
-        private int minChunkDurationHours = 1;
+        private int minChunkDurationHours;
 
         /** 最大切片时间粒度（小时） */
-        private int maxChunkDurationHours = 24;
+        private int maxChunkDurationHours;
 
         /** 默认单个切片的设备数，实际值由动态切分算法决定 */
-        private int defaultDevicesPerChunk = 20;
+        private int defaultDevicesPerChunk;
 
         /** 最小单切片设备数 */
-        private int minDevicesPerChunk = 1;
+        private int minDevicesPerChunk;
 
         /** 最大单切片设备数 */
-        private int maxDevicesPerChunk = 100;
+        private int maxDevicesPerChunk;
 
         /** 并发生产者（InfluxDB 查询）数量 */
-        private int concurrentProducers = 10;
+        private int concurrentProducers;
 
         /** 并发消费者（Lindorm 写入）数量 */
-        private int concurrentConsumers = 30;
+        private int concurrentConsumers;
 
         /** 有界阻塞队列容量（反压控制） */
-        private int queueCapacity = 50;
+        private int queueCapacity;
 
         /** 单切片最大重试次数，超过后标记为 DEAD */
-        private int maxRetryCount = 3;
+        private int maxRetryCount;
 
         /** 时区配置（用于时间窗口切割） */
-        private String timezone = "Asia/Shanghai";
+        private String timezone;
 
         /** 窄表 Measurement 名称列表（逗号分隔，支持 * 通配符） */
-        private String narrowMeasurements = "";
+        private String narrowMeasurements;
 
         /**
          * 动态切分的复杂度基准值。
          * 当 C = fieldCount × deviceCount 超过此值时，系统将缩小设备组和时间窗口。
          */
-        private long complexityBaseline = 500;
+        private long complexityBaseline;
 
         /** 时间戳精度：ms (毫秒) 或 ns (纳秒) */
-        private String timePrecision = "ms";
+        private String timePrecision;
 
         /** 控制台进度打印间隔（秒） */
-        private int progressIntervalSeconds = 10;
+        private int progressIntervalSeconds;
 
         // ── Getters & Setters ──
         public String getTimePrecision() { return timePrecision; }
@@ -147,10 +147,10 @@ public class AppProperties {
         private String username;
         private String password;
         private String database;
-        private boolean gzip = false;
-        private int queryChunkSize = 5000;
-        private int connectTimeout = 10;
-        private int readTimeout = 60;
+        private boolean gzip;
+        private int queryChunkSize;
+        private int connectTimeout;
+        private int readTimeout;
 
         public String getUrl() { return url; }
         public void setUrl(String u) { this.url = u; }
@@ -186,22 +186,19 @@ public class AppProperties {
 
         public static class Tsdb {
             /** 写入模式: http (正式写入) 或 dry-run (仅解析空跑) */
-            private String writerType = "http";
+            private String writerType;
             private String url;
             private String username;
             private String password;
             private String database;
             private String table;
 
-            /** 单次批量写入行数上限（Lindorm 硬限：2000） */
-            private int batchSize = 2000;
-
             /** 单次写入字节上限（Lindorm 硬限：64MB，安全值设为 50MB） */
-            private long maxBatchBytes = 50L * 1024 * 1024;
+            private long maxBatchBytes;
 
-            private boolean gzip = true;
-            private int connectTimeout = 10;
-            private int readTimeout = 30;
+            private boolean gzip;
+            private int connectTimeout;
+            private int readTimeout;
 
             public String getWriterType() { return writerType; }
             public void setWriterType(String w) { this.writerType = w; }
@@ -220,9 +217,6 @@ public class AppProperties {
 
             public String getTable() { return table; }
             public void setTable(String t) { this.table = t; }
-
-            public int getBatchSize() { return batchSize; }
-            public void setBatchSize(int b) { this.batchSize = b; }
 
             public long getMaxBatchBytes() { return maxBatchBytes; }
             public void setMaxBatchBytes(long m) { this.maxBatchBytes = m; }

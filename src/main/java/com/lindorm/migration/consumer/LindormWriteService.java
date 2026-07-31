@@ -62,18 +62,6 @@ public class LindormWriteService {
         this.writeUrl = baseUrl + "/api/v2/write?db=" + config.getDatabase() + "&precision=" + appProperties.getMigration().getTimePrecision();
     }
 
-    private final ExecutorService asyncExecutor = Executors.newVirtualThreadPerTaskExecutor();
-
-    public CompletableFuture<Void> writePayloadAsync(byte[] payload) {
-        if (payload == null || payload.length == 0 || "dry-run".equalsIgnoreCase(config.getWriterType())) {
-            return CompletableFuture.completedFuture(null);
-        }
-        return CompletableFuture.supplyAsync(() -> {
-            writeBytesSync(payload);
-            return null;
-        }, asyncExecutor);
-    }
-
     public void writeBatch(WriteBatch batch) {
         if ("dry-run".equalsIgnoreCase(config.getWriterType())) {
             batch.getFuture().complete(null);
@@ -121,8 +109,6 @@ public class LindormWriteService {
             }
         }
     }
-    
-    private final AtomicLong totalBatchesWritten = new AtomicLong(0);
 
     private void writeBytesSync(byte[] data) {
         int maxRetries = 10;
@@ -141,18 +127,22 @@ public class LindormWriteService {
                     payload = gzipCompress(payload);
                 }
 
-                long startTime = System.currentTimeMillis();
-
                 HttpRequest request = reqBuilder.POST(HttpRequest.BodyPublishers.ofByteArray(payload)).build();
                 HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
-                long elapsed = System.currentTimeMillis() - startTime;
                 
                 if (response.statusCode() >= 200 && response.statusCode() < 300) {
                     return; // 成功，退出循环
+                } else if (response.statusCode() >= 400 && response.statusCode() < 500) {
+                    // 4xx 客户端不可自动恢复异常 (如 400 Bad Request 格式错误 / 401 鉴权失败)，直接抛出不重试
+                    log.error("[Lindorm-Write-Fatal] Non-retryable HTTP {} error: {}", response.statusCode(), response.body());
+                    throw new RuntimeException("Lindorm write non-retryable error: HTTP " + response.statusCode() + " " + response.body());
                 } else {
-                    throw new RuntimeException("Lindorm write failed: HTTP " + response.statusCode() + " " + response.body());
+                    throw new RuntimeException("Lindorm write retryable error: HTTP " + response.statusCode() + " " + response.body());
                 }
             } catch (Exception e) {
+                if (e.getMessage() != null && e.getMessage().contains("non-retryable")) {
+                    throw (e instanceof RuntimeException) ? (RuntimeException) e : new RuntimeException(e);
+                }
                 attempt++;
                 if (attempt >= maxRetries) {
                     throw (e instanceof RuntimeException) ? (RuntimeException) e : new RuntimeException(e);

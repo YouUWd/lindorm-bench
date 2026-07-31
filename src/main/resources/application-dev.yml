@@ -1,5 +1,5 @@
 # ===================================================================
-# Lindorm TSDB 高性能数据迁移与 Benchmark - 生产环境配置文件 (application-prod.yml)
+# Lindorm TSDB 高性能数据迁移与 Benchmark - 开发环境配置文件 (application-dev.yml)
 # ===================================================================
 
 logging:
@@ -8,7 +8,7 @@ logging:
     com.lindorm.migration: INFO
     org.springframework.jdbc: WARN
   file:
-    name: logs/lindorm-migration-prod.log
+    name: logs/lindorm-migration-dev.log
   logback:
     rollingpolicy:
       max-file-size: 100MB
@@ -25,7 +25,7 @@ spring:
   # 任务调度元数据库 (MySQL 断点续传与分布式任务锁存储)
   # -----------------------------------------------------------------
   datasource:
-    url: ${MYSQL_URL:jdbc:mysql://192.168.60.101:3306/lindorm_bench?useUnicode=true&characterEncoding=utf-8&useSSL=false&serverTimezone=Asia/Shanghai&rewriteBatchedStatements=true&allowPublicKeyRetrieval=true}
+    url: ${MYSQL_URL:jdbc:mysql://192.168.60.101:3306/lindorm_migration?useUnicode=true&characterEncoding=utf-8&useSSL=false&serverTimezone=Asia/Shanghai&rewriteBatchedStatements=true&allowPublicKeyRetrieval=true}
     username: ${MYSQL_USER:root}
     password: ${MYSQL_PASS:jdec_platform123}
     driver-class-name: com.mysql.cj.jdbc.Driver
@@ -92,7 +92,6 @@ app:
       table: ${LINDORM_TABLE:device_metrics}
 
       # 微批打包策略 (128KB 物理包在 4核 TSCORE 节点单次处理仅需 5~8ms，避免节点限流，平滑高吞吐落盘)
-      batch-size: 2000                # 单次写入数据行数上限 (Lindorm 硬限制 2000 行)
       max-batch-bytes: 131072         # 单次 HTTP Body 字节上限 (128KB 黄金微批大小)
       gzip: true                      # 公网/跨机房写入必须开启 GZIP，节省 80%+ 跨网段带宽
       connect-timeout: 10

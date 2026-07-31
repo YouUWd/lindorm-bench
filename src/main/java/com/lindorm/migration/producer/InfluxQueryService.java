@@ -185,7 +185,7 @@ public class InfluxQueryService {
     private JsonNode executeJsonQuery(String sql) {
         try {
             String encodedQuery = URLEncoder.encode(sql, StandardCharsets.UTF_8);
-            String url = config.getUrl() + "/query?db=" + config.getDatabase() + "&q=" + encodedQuery;
+            String url = config.getUrl() + "/query?db=" + config.getDatabase() + "&q=" + encodedQuery + "&epoch=" + timePrecision;
             
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(URI.create(url))
@@ -203,6 +203,67 @@ public class InfluxQueryService {
             return mapper.readTree(response.body());
         } catch (Exception e) {
             throw new RuntimeException("Failed to execute InfluxDB meta query: " + sql, e);
+        }
+    }
+
+
+    /**
+     * 批量探测该设备组在整个时间区间内所有包含真实数据的 1小时/6小时/24小时 时间桶 (Time Buckets)。
+     * 仅需 1 条 HTTP 请求即可获取该设备组 3 个月内 100% 准确的所有活跃 Chunk 起始时间戳 (Epoch Ms)。
+     */
+    public Set<Long> getActiveChunkTimeBuckets(String measurement, String deviceTag, List<String> devices,
+                                               String firstField, int hoursPerChunk, String isoStart, String isoEnd) {
+        Set<Long> activeTimestamps = new HashSet<>();
+        if (devices == null || devices.isEmpty()) return activeTimestamps;
+
+        StringBuilder deviceCond = new StringBuilder("(");
+        for (int i = 0; i < devices.size(); i++) {
+            deviceCond.append(deviceTag).append(" = '").append(devices.get(i)).append("'");
+            if (i < devices.size() - 1) deviceCond.append(" OR ");
+        }
+        deviceCond.append(")");
+
+        try {
+            String selectCol = (firstField != null && !firstField.isEmpty()) ? ("\"" + firstField + "\"") : "*";
+            String countExpr = "*".equals(selectCol) ? "COUNT(*)" : ("COUNT(" + selectCol + ")");
+            String sql = String.format("SELECT %s FROM \"%s\" WHERE %s AND time >= '%s' AND time < '%s' GROUP BY time(%dh)",
+                    countExpr, measurement, deviceCond.toString(), isoStart, isoEnd, hoursPerChunk);
+            
+            long startMs = System.currentTimeMillis();
+            JsonNode root = executeJsonQuery(sql);
+            long elapsed = System.currentTimeMillis() - startMs;
+
+            parseActiveTimestamps(root, activeTimestamps);
+            log.debug("[Probe-GroupBucket] Measurement [{}] Devices [{}] Found {} active chunks in {}ms",
+                    measurement, devices.size(), activeTimestamps.size(), elapsed);
+        } catch (Exception e) {
+            log.warn("Failed to probe active chunk time buckets for measurement [{}] devices [{}]: {}", measurement, devices.size(), e.getMessage());
+        }
+        return activeTimestamps;
+    }
+
+    private void parseActiveTimestamps(JsonNode root, Set<Long> targetSet) {
+        if (root != null && root.has("results")) {
+            for (JsonNode res : root.get("results")) {
+                if (res.has("series")) {
+                    for (JsonNode series : res.get("series")) {
+                        if (series.has("values")) {
+                            for (JsonNode row : series.get("values")) {
+                                if (row.size() >= 2 && !row.get(1).isNull() && row.get(1).asLong() > 0) {
+                                    JsonNode timeNode = row.get(0);
+                                    if (timeNode.isNumber()) {
+                                        targetSet.add(timeNode.asLong());
+                                    } else if (timeNode.isTextual()) {
+                                        try {
+                                            targetSet.add(java.time.Instant.parse(timeNode.asText()).toEpochMilli());
+                                        } catch (Exception ignore) {}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

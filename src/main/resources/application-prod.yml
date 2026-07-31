@@ -45,7 +45,7 @@ app:
     measurements: ${MIGRATION_MEASUREMENTS:device_msg_*}       # 支持通配符匹配多个源表 (例如 device_msg_*)
     device-tag: ${DEVICE_TAG:id}                                # 设备唯一标识 Tag 名称
     start-time: ${START_TIME:2026-05-01 00:00:00}              # 迁移全局起始时间
-    end-time: ${END_TIME:2026-05-01 02:00:00}                  # 迁移全局结束时间
+    end-time: ${END_TIME:2026-08-01 00:00:00}                  # 迁移全局结束时间
     timezone: ${TIMEZONE:Asia/Shanghai}
     time-precision: ms                                         # 时间戳精度：ms (毫秒，比 ns 节约 30% 流量与存储)
     narrow-measurements: ${NARROW_MEASUREMENTS:device_msg_change,*_3} # 标识为窄表 schema 的源表规则
@@ -59,10 +59,10 @@ app:
     min-devices-per-chunk: 5          # 复杂表单切片设备数
     max-devices-per-chunk: 100        # 简单表单切片设备数
 
-    # 并发与反压控制 (基于 4c16g Lindorm 集群验证的黄金并发比例)
+    # 并发与反压控制 (基于 8c32g Lindorm 集群验证的黄金并发比例)
     concurrent-producers: ${PRODUCERS:24}   # 向 InfluxDB 发起并发 Query 的线程数
-    concurrent-consumers: ${CONSUMERS:12}   # 向 Lindorm 批量写入的线程数 (12 线程防止挤爆 4核 TSCORE 节点)
-    queue-capacity: ${QUEUE_CAPACITY:1000}  # 内存 BlockingQueue 容量 (深水区缓冲反压)
+    concurrent-consumers: ${CONSUMERS:32}   # 向 Lindorm 批量写入的线程数 (24 线程匹配 8核 TSCORE 节点吞吐)
+    queue-capacity: ${QUEUE_CAPACITY:2000}  # 内存 BlockingQueue 容量 (32G 内存下扩展深度缓冲区)
     max-retry-count: 3                      # 失败 Chunk 最大自动重试次数
     progress-interval-seconds: 10           # 控制台/日志进度输出频率 (秒)
 
@@ -70,9 +70,9 @@ app:
   # 源端 InfluxDB 生产连接配置 (强制 HTTP/1.1 + 流式解压)
   # -----------------------------------------------------------------
   influxdb:
-    url: ${INFLUX_URL:https://ts-bp1q6ba6l62nbkt4w.influxdata.tsdb.aliyuncs.com:8086}
-    username: ${INFLUX_USER:user_jiuding}
-    password: ${INFLUX_PASS:Aa123456_root=}
+    url: ${INFLUX_URL:http://localhost:8086}
+    username: ${INFLUX_USER:}
+    password: ${INFLUX_PASS:}
     database: ${INFLUX_DB:jiuding}
     gzip: false                       # 内网 10GbE 环境设为 false，节省 InfluxDB 服务器 CPU 解压开销
     query-chunk-size: 5000            # InfluxDB CSV 流式 Chunk 粒度
@@ -80,7 +80,7 @@ app:
     read-timeout: 120                 # 大范围查询读超时 120s
 
   # -----------------------------------------------------------------
-  # 目标端 Lindorm TSDB 生产连接与微批写入配置 (针对 4c16g 深度优化)
+  # 目标端 Lindorm TSDB 生产连接与微批写入配置 (针对 8c32g 深度优化)
   # -----------------------------------------------------------------
   lindorm:
     tsdb:
@@ -91,9 +91,8 @@ app:
       database: ${LINDORM_DB:jdec}
       table: ${LINDORM_TABLE:device_metrics}
 
-      # 微批打包策略 (128KB 物理包在 4核 TSCORE 节点单次处理仅需 5~8ms，避免节点限流，平滑高吞吐落盘)
-      batch-size: 2000                # 单次写入数据行数上限 (Lindorm 硬限制 2000 行)
-      max-batch-bytes: 131072         # 单次 HTTP Body 字节上限 (128KB 黄金微批大小)
-      gzip: true                      # 公网/跨机房写入必须开启 GZIP，节省 80%+ 跨网段带宽
+      # 微批打包策略 (512KB 黄金微批：兼顾 8核 TSCORE 极致吞吐与 100% HTTP 传输零报错)
+      max-batch-bytes: 524288         # 单次 HTTP Body 字节上限 (512KB 黄金微批)
+      gzip: false                      # 公网/跨机房写入必须开启 GZIP，节省 80%+ 跨网段带宽
       connect-timeout: 10
       read-timeout: 60

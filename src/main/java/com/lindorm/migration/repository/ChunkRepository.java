@@ -40,7 +40,8 @@ public class ChunkRepository {
                 error_message   TEXT,
                 created_at      DATETIME     DEFAULT CURRENT_TIMESTAMP,
                 updated_at      DATETIME     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-                UNIQUE KEY uk_chunk (measurement, device_id, start_time, end_time)
+                UNIQUE KEY uk_chunk (measurement, device_id, start_time, end_time),
+                KEY idx_status (status, retry_count, id)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
             """;
         jdbcTemplate.execute(ddl);
@@ -121,11 +122,12 @@ public class ChunkRepository {
 
     /**
      * 标记任务为 PROCESSING（利用乐观锁方式，避免多个线程重复拉取同一任务）。
+     * 增加 retry_count < maxRetry 强校验，防止锁定已达最大重试次数的死任务。
      */
-    public boolean markAsProcessing(Long id) {
+    public boolean markAsProcessing(Long id, int maxRetry) {
         int updated = jdbcTemplate.update(
-            "UPDATE migration_chunks SET status = 'PROCESSING' WHERE id = ? AND status IN ('PENDING', 'FAILED')",
-            id
+            "UPDATE migration_chunks SET status = 'PROCESSING' WHERE id = ? AND (status = 'PENDING' OR (status = 'FAILED' AND retry_count < ?))",
+            id, maxRetry
         );
         return updated > 0;
     }
@@ -141,13 +143,13 @@ public class ChunkRepository {
     }
 
     /**
-     * 标记任务失败，并增加重试计数。
+     * 标记任务失败，并增加重试计数 (利用 SQL CASE WHEN 原子判断是否死掉)。
      */
     public void markAsFailed(Long id, String errorMessage, int currentRetry, int maxRetry) {
-        String newStatus = currentRetry >= maxRetry ? "DEAD" : "FAILED";
         jdbcTemplate.update(
-            "UPDATE migration_chunks SET status = ?, error_message = ?, retry_count = retry_count + 1 WHERE id = ?",
-            newStatus, errorMessage, id
+            "UPDATE migration_chunks SET status = CASE WHEN retry_count + 1 >= ? THEN 'DEAD' ELSE 'FAILED' END, " +
+            "error_message = ?, retry_count = retry_count + 1 WHERE id = ?",
+            maxRetry, errorMessage, id
         );
     }
     

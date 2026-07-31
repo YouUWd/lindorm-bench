@@ -52,6 +52,7 @@ public class LineProtocolConverter {
                                   List<CompletableFuture<Void>> futures) throws Exception {
         
         long totalParsedRows = 0;
+        long totalRawCsvRows = 0;
         int currentBatchLines = 0;
         ByteArrayOutputStream batchBuffer = new ByteArrayOutputStream(65536);
         
@@ -66,6 +67,7 @@ public class LineProtocolConverter {
         String dataLine;
         while ((dataLine = reader.readLine()) != null) {
             if (dataLine.isEmpty()) continue;
+            totalRawCsvRows++;
             
             String[] values = parseCsvLine(dataLine);
             if (values.length < 3) continue;
@@ -78,14 +80,12 @@ public class LineProtocolConverter {
                     batchBuffer.write('\n');
                     currentBatchLines++;
                     totalParsedRows++;
-                    MigrationMetrics.PRODUCER_POINTS.add(1);
                 }
             } else {
                 // 宽表模式：强制 Unpivot 成统一直筒窄表，直接写缓冲区，避免 List<byte[]> 产生海量短命对象
                 int added = writeUnpivotedLinesDirect(headers, values, batchBuffer);
                 currentBatchLines += added;
                 totalParsedRows += added;
-                MigrationMetrics.PRODUCER_POINTS.add(added);
             }
             
             // 生产者极速流式推列：满 256KB 即打包推入 BlockingQueue，由 Consumer 端做 1.5MB~3MB 动态聚包发送
@@ -112,8 +112,13 @@ public class LineProtocolConverter {
             queue.put(batch);
         }
         
+        if (totalRawCsvRows > 0) {
+            MigrationMetrics.RAW_INFLUX_ROWS.add(totalRawCsvRows);
+        }
+
         if (totalParsedRows > 0) {
-            log.info("[Producer-Complete] Chunk [{}] InfluxDB streaming finished. Total enqueued lines: {}", chunkId, totalParsedRows);
+            MigrationMetrics.PRODUCER_POINTS.add(totalParsedRows);
+            log.debug("[Producer-Complete] Chunk [{}] InfluxDB streaming finished. Total enqueued lines: {}", chunkId, totalParsedRows);
         }
         
         return totalParsedRows;
@@ -205,14 +210,24 @@ public class LineProtocolConverter {
     
     private boolean isNumeric(String str) {
         if (str == null || str.isEmpty()) return false;
-        int start = (str.charAt(0) == '-') ? 1 : 0;
-        if (start >= str.length()) return false;
+        int len = str.length();
+        int start = (str.charAt(0) == '-' || str.charAt(0) == '+') ? 1 : 0;
+        if (start >= len) return false;
+        
         boolean hasDot = false;
-        for (int i = start; i < str.length(); i++) {
+        boolean hasExp = false;
+        for (int i = start; i < len; i++) {
             char c = str.charAt(i);
             if (c == '.') {
-                if (hasDot) return false;
+                if (hasDot || hasExp) return false;
                 hasDot = true;
+            } else if (c == 'e' || c == 'E') {
+                if (hasExp || i == start || i == len - 1) return false;
+                hasExp = true;
+                if (str.charAt(i + 1) == '+' || str.charAt(i + 1) == '-') {
+                    i++; // 跳过指数正负号
+                    if (i == len - 1) return false;
+                }
             } else if (c < '0' || c > '9') {
                 return false;
             }
@@ -222,27 +237,35 @@ public class LineProtocolConverter {
 
     private String cleanNumeric(String str) {
         if (str == null || str.isEmpty()) return str;
-        int len = str.length();
-        boolean negative = str.charAt(0) == '-';
-        int start = negative ? 1 : 0;
-        
-        int firstNonZero = start;
-        while (firstNonZero < len && str.charAt(firstNonZero) == '0') {
-            firstNonZero++;
-        }
-        
-        if (firstNonZero == len) {
-            return "0";
-        }
-        if (str.charAt(firstNonZero) == '.') {
-            firstNonZero--;
-        }
-        
-        if (firstNonZero == start) {
+        try {
+            // 如果含有 'e' 或 'E' 科学计数法，原样保留避免解析开销
+            if (str.indexOf('e') >= 0 || str.indexOf('E') >= 0) {
+                return str;
+            }
+            int len = str.length();
+            boolean negative = str.charAt(0) == '-';
+            int start = negative ? 1 : 0;
+            
+            int firstNonZero = start;
+            while (firstNonZero < len && str.charAt(firstNonZero) == '0') {
+                firstNonZero++;
+            }
+            
+            if (firstNonZero == len) {
+                return "0";
+            }
+            if (str.charAt(firstNonZero) == '.') {
+                firstNonZero--;
+            }
+            
+            if (firstNonZero == start) {
+                return str;
+            }
+            
+            return negative ? ("-" + str.substring(firstNonZero)) : str.substring(firstNonZero);
+        } catch (Exception e) {
             return str;
         }
-        
-        return negative ? ("-" + str.substring(firstNonZero)) : str.substring(firstNonZero);
     }
 
     /**
