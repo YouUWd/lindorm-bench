@@ -335,8 +335,8 @@ public class ReadBenchmarkRunnerService {
     }
 
     public com.lindorm.bench.model.TimeSeriesChartData queryAdaptiveTimeSeriesData(com.lindorm.bench.model.TimeSeriesQueryRequest req, String influxUrl, String influxAuth, String influxTable, String lindormUrl, String lindormAuth) throws Exception {
-        java.time.Instant start = java.time.Instant.parse(req.getIsoStart());
-        java.time.Instant end = java.time.Instant.parse(req.getIsoEnd());
+        java.time.Instant start = java.time.ZonedDateTime.parse(req.getIsoStart()).toInstant();
+        java.time.Instant end = java.time.ZonedDateTime.parse(req.getIsoEnd()).toInstant();
         com.lindorm.bench.model.DownsamplePolicy policy = com.lindorm.bench.util.DownsampleSelector.choose(start, end);
 
         com.lindorm.bench.model.TimeSeriesChartData chartData = new com.lindorm.bench.model.TimeSeriesChartData();
@@ -365,7 +365,12 @@ public class ReadBenchmarkRunnerService {
                             JsonNode values = series.get("values");
                             if (columns != null && values != null) {
                                 for (JsonNode row : values) {
-                                    long ts = row.get(0).asLong();
+                                    long ts;
+                                    if (row.get(0).isNumber()) {
+                                        ts = row.get(0).asLong();
+                                    } else {
+                                        ts = java.time.ZonedDateTime.parse(row.get(0).asText()).toInstant().toEpochMilli();
+                                    }
                                     Map<String, Double> mVal = timeMetricMap.computeIfAbsent(ts, k -> new HashMap<>());
                                     for (int c = 1; c < columns.size(); c++) {
                                         String colName = columns.get(c).asText();
@@ -387,7 +392,12 @@ public class ReadBenchmarkRunnerService {
             JsonNode root = queryLindorm(lindormUrl, lindormAuth, sql);
             if (root != null && root.has("rows")) {
                 for (JsonNode row : root.get("rows")) {
-                    long ts = row.get(0).asLong();
+                    long ts;
+                    if (row.get(0).isNumber()) {
+                        ts = row.get(0).asLong();
+                    } else {
+                        ts = java.time.ZonedDateTime.parse(row.get(0).asText()).toInstant().toEpochMilli();
+                    }
                     String metricName = row.get(1).asText();
                     if (!row.get(2).isNull()) {
                         double val = row.get(2).asDouble();
@@ -461,33 +471,37 @@ public class ReadBenchmarkRunnerService {
     }
 
     private JsonNode queryInflux(String baseUrl, String auth, String sql) throws Exception {
-        log.debug("Executing InfluxDB SQL: {}", sql);
+        log.info("▶ [InfluxDB SQL 发起] {}", sql);
+        status.addLog("▶ [InfluxDB SQL 发起] " + sql);
         long startMs = System.currentTimeMillis();
         String url = baseUrl + "&q=" + URLEncoder.encode(sql, StandardCharsets.UTF_8) + "&epoch=ms";
         HttpRequest request = HttpRequest.newBuilder().uri(URI.create(url)).header("Authorization", auth).GET().build();
         HttpResponse<String> resp = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
         long costMs = System.currentTimeMillis() - startMs;
         if (resp.statusCode() != 200) {
-            log.error("InfluxDB query failed [cost={}ms, status={}]: {}", costMs, resp.statusCode(), resp.body());
+            log.error("❌ InfluxDB 查询失败 [耗时: {}ms, 状态码: {}]: {}", costMs, resp.statusCode(), resp.body());
             status.addLog("❌ InfluxDB Error (" + costMs + " ms) [" + resp.statusCode() + "]: " + resp.body());
             return null;
         }
-        status.addLog("🔍 [InfluxDB SQL | 耗时: " + costMs + " ms] " + sql);
+        log.info("✔ [InfluxDB SQL 完成 | 耗时: {} ms]", costMs);
+        status.addLog("✔ [InfluxDB SQL 完成 | 耗时: " + costMs + " ms]");
         return mapper.readTree(resp.body());
     }
 
     private JsonNode queryLindorm(String url, String auth, String sql) throws Exception {
-        log.debug("Executing Lindorm SQL: {}", sql);
+        log.info("▶ [Lindorm SQL 发起] {}", sql);
+        status.addLog("▶ [Lindorm SQL 发起] " + sql);
         long startMs = System.currentTimeMillis();
         HttpRequest request = HttpRequest.newBuilder().uri(URI.create(url)).header("Authorization", auth).header("Content-Type", "text/plain").header("Accept", "application/json").POST(HttpRequest.BodyPublishers.ofString(sql)).build();
         HttpResponse<String> resp = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
         long costMs = System.currentTimeMillis() - startMs;
         if (resp.statusCode() != 200) {
-            log.error("Lindorm query failed [cost={}ms, status={}]: {}", costMs, resp.statusCode(), resp.body());
+            log.error("❌ Lindorm 查询失败 [耗时: {}ms, 状态码: {}]: {}", costMs, resp.statusCode(), resp.body());
             status.addLog("❌ Lindorm Error (" + costMs + " ms) [" + resp.statusCode() + "]: " + resp.body());
             return null;
         }
-        status.addLog("🔍 [Lindorm SQL | 耗时: " + costMs + " ms] " + sql);
+        log.info("✔ [Lindorm SQL 完成 | 耗时: {} ms]", costMs);
+        status.addLog("✔ [Lindorm SQL 完成 | 耗时: " + costMs + " ms]");
         return mapper.readTree(resp.body());
     }
 

@@ -15,7 +15,7 @@ benchmark:
     url: "http://192.168.60.251:8086/query?db=jiuding_2025"
     authUser: "user_jiuding"
     authPass: "Aa123456_root="
-    table: "device_msg_88_2"
+    table: "device_info_8"
   lindorm:
     url: "http://ld-bp118x178f669j470-proxy-tsdb-pub.lindorm.rds.aliyuncs.com:8242/api/v2/sql?database=jdec"
     authUser: "root"
@@ -23,7 +23,7 @@ benchmark:
     concurrency: 32
     maxFieldsPerQuery: 8
   defaults:
-    deviceId: "24988"
+    deviceId: "240048"
     fieldCounts: 50,100,200,300,500
     rounds: 5
     isoStart: "2025-01-01T00:00:00+08:00"

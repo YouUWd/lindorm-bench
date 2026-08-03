@@ -198,79 +198,81 @@
     </div>
 
     <div class="grid">
-        <!-- 左侧配置面板 -->
-        <div class="card">
-            <h2>⚙️ 测试配置</h2>
-            <form id="benchForm">
-                <div class="form-group">
-                    <label>设备 ID (Tag id)</label>
-                    <input type="text" id="deviceId" class="form-control" value="24988">
-                </div>
-                <div class="form-group">
-                    <label>字段数阶梯 (逗号分隔)</label>
-                    <input type="text" id="fieldCounts" class="form-control" value="50,100,200,300,500">
-                </div>
-                <div class="form-group">
-                    <label>每项场景压测轮数 (Rounds)</label>
-                    <input type="number" id="rounds" class="form-control" value="5">
-                </div>
-                <div class="form-group">
-                    <label>时间窗口快速预设</label>
-                    <div style="display: flex; gap: 8px; margin-bottom: 8px;">
-                        <button type="button" class="btn" style="background: #334155; color: #fff; margin: 0; padding: 6px 10px; font-size: 12px;" onclick="setTimeWindow('1h')">1 小时 (1 Hour)</button>
-                        <button type="button" class="btn" style="background: #334155; color: #fff; margin: 0; padding: 6px 10px; font-size: 12px;" onclick="setTimeWindow('24h')">24 小时 (1 Day)</button>
-                        <button type="button" class="btn" style="background: #334155; color: #fff; margin: 0; padding: 6px 10px; font-size: 12px;" onclick="setTimeWindow('1m')">1 个月 (1 Month)</button>
+        <!-- 左侧配置面板列 -->
+        <div>
+            <div class="card" style="margin-bottom: 16px;">
+                <h2>⚙️ 读性能压测配置</h2>
+                <form id="benchForm">
+                    <div class="form-group">
+                        <label>设备 ID (Tag id)</label>
+                        <input type="text" id="deviceId" class="form-control" value="24988">
                     </div>
-                </div>
-                <div class="form-group">
-                    <label>开始时间 (ISO 格式)</label>
-                    <input type="text" id="isoStart" class="form-control" value="">
-                </div>
-                <div class="form-group">
-                    <label>结束时间 (ISO 格式)</label>
-                    <input type="text" id="isoEnd" class="form-control" value="">
-                </div>
+                    <div class="form-group">
+                        <label>字段数阶梯 (逗号分隔)</label>
+                        <input type="text" id="fieldCounts" class="form-control" value="50,100,200,300,500">
+                    </div>
+                    <div class="form-group">
+                        <label>每项场景压测轮数 (Rounds)</label>
+                        <input type="number" id="rounds" class="form-control" value="5">
+                    </div>
+                    <div class="form-group">
+                        <label>时间窗口快速预设</label>
+                        <div style="display: flex; gap: 8px; margin-bottom: 8px;">
+                            <button type="button" class="btn" style="background: #334155; color: #fff; margin: 0; padding: 6px 10px; font-size: 12px;" onclick="setTimeWindow('1h')">1 小时 (1 Hour)</button>
+                            <button type="button" class="btn" style="background: #334155; color: #fff; margin: 0; padding: 6px 10px; font-size: 12px;" onclick="setTimeWindow('24h')">24 小时 (1 Day)</button>
+                            <button type="button" class="btn" style="background: #334155; color: #fff; margin: 0; padding: 6px 10px; font-size: 12px;" onclick="setTimeWindow('1m')">1 个月 (1 Month)</button>
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label>开始时间 (ISO 格式)</label>
+                        <input type="text" id="isoStart" class="form-control" value="">
+                    </div>
+                    <div class="form-group">
+                        <label>结束时间 (ISO 格式)</label>
+                        <input type="text" id="isoEnd" class="form-control" value="">
+                    </div>
 
-                <div class="form-group">
-                    <label>Lindorm 单次查询最大字段切片数 (建议 ≤ 8)</label>
-                    <input type="number" id="maxFieldsPerQuery" class="form-control" value="8">
-                </div>
-                <div class="form-group">
-                    <label>Lindorm 虚拟线程并发信号量许可数 (Semaphore, 0 为不限制, 推荐 16~64)</label>
-                    <input type="number" id="lindormConcurrency" class="form-control" value="32">
-                </div>
-                <div class="form-group">
-                    <label>InfluxDB URL</label>
-                    <input type="text" id="influxUrl" class="form-control" value="">
-                </div>
-                <div class="form-group">
-                    <label>Lindorm TSDB URL</label>
-                    <input type="text" id="lindormUrl" class="form-control" value="">
-                </div>
-                <button type="submit" class="btn" id="startBtn">🚀 启动读性能压测</button>
-            </form>
+                    <div class="form-group">
+                        <label>Lindorm 单次查询最大字段切片数 (建议 ≤ 8)</label>
+                        <input type="number" id="maxFieldsPerQuery" class="form-control" value="8">
+                    </div>
+                    <div class="form-group">
+                        <label>Lindorm 虚拟线程并发信号量许可数 (Semaphore, 0 为不限制, 推荐 16~64)</label>
+                        <input type="number" id="lindormConcurrency" class="form-control" value="32">
+                    </div>
+                    <div class="form-group">
+                        <label>InfluxDB URL</label>
+                        <input type="text" id="influxUrl" class="form-control" value="">
+                    </div>
+                    <div class="form-group">
+                        <label>Lindorm TSDB URL</label>
+                        <input type="text" id="lindormUrl" class="form-control" value="">
+                    </div>
+                    <button type="submit" class="btn" id="startBtn">🚀 启动读性能压测</button>
+                </form>
+            </div>
+
+            <!-- 左侧：曲线图查询控制器卡片 -->
+            <div class="card">
+                <h2>📈 时序数据自适应渲染查询</h2>
+                <form id="tsQueryForm">
+                    <div class="form-group">
+                        <label>目标数据库</label>
+                        <select id="tsTargetDb" class="form-control">
+                            <option value="lindorm">Lindorm TSDB</option>
+                            <option value="influx">InfluxDB</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label>查询指标 Metric (逗号分隔)</label>
+                        <input type="text" id="tsMetrics" class="form-control" value="c101,c102,c103">
+                    </div>
+                    <button type="submit" class="btn" style="background: linear-gradient(135deg, #818cf8, #6366f1);" id="queryTsBtn">🔍 渲染自适应时序曲线</button>
+                </form>
+            </div>
         </div>
 
-        <!-- 曲线图数据探查面板 -->
-        <div class="card" style="margin-top: 16px;">
-            <h2>📈 时序数据自适应渲染查询</h2>
-            <form id="tsQueryForm">
-                <div class="form-group">
-                    <label>目标数据库</label>
-                    <select id="tsTargetDb" class="form-control">
-                        <option value="lindorm">Lindorm TSDB</option>
-                        <option value="influx">InfluxDB</option>
-                    </select>
-                </div>
-                <div class="form-group">
-                    <label>查询指标 Metric (逗号分隔)</label>
-                    <input type="text" id="tsMetrics" class="form-control" value="c101,c102,c103">
-                </div>
-                <button type="submit" class="btn" style="background: linear-gradient(135deg, #818cf8, #6366f1);" id="queryTsBtn">🔍 渲染自适应时序曲线</button>
-            </form>
-        </div>
-
-        <!-- 右侧图表与报告区 -->
+        <!-- 右侧主区域：状态日志 + 压测趋势图 + 时序数据曲线图 + 对比报告 -->
         <div>
             <div class="card" style="margin-bottom: 24px;">
                 <h2>📊 压测状态与控制台日志</h2>
@@ -280,10 +282,21 @@
                 <div class="log-box" id="logBox">
                     <div>[System] Ready to start benchmark...</div>
                 </div>
+            </div>
 
+            <!-- 主页面图表 1：压测耗时对比趋势图 -->
+            <div class="card" style="margin-bottom: 24px;">
                 <h2>📈 50~500 字段规模 - 明细点查询耗时趋势 (ms)</h2>
                 <div class="chart-container">
                     <canvas id="rawChart"></canvas>
+                </div>
+            </div>
+
+            <!-- 主页面图表 2：设备真实时序数据自适应渲染曲线图 -->
+            <div class="card" style="margin-bottom: 24px;">
+                <h2>📉 设备真实时序数据自适应渲染曲线</h2>
+                <div class="chart-container">
+                    <canvas id="tsChartCanvas"></canvas>
                 </div>
             </div>
 
@@ -512,8 +525,7 @@
         });
 
         function renderTsChart(chartData) {
-            const ctx = document.getElementById('rawChart').getContext('2d');
-            if (rawChart) rawChart.destroy();
+            const ctx = document.getElementById('tsChartCanvas').getContext('2d');
             if (tsChart) tsChart.destroy();
 
             const palette = ['#38bdf8', '#fbbf24', '#f87171', '#34d399', '#a78bfa'];
@@ -535,12 +547,25 @@
                 options: {
                     responsive: true,
                     maintainAspectRatio: false,
+                    interaction: {
+                        mode: 'index',
+                        intersect: false
+                    },
                     plugins: {
                         legend: { labels: { color: '#f8fafc' } },
                         title: {
                             display: true,
                             text: `设备 ${chartData.deviceId} 时序数据 (自适应采样率: ${chartData.sampleInterval}, 耗时: ${chartData.executionTimeMs}ms)`,
                             color: '#38bdf8'
+                        },
+                        tooltip: {
+                            mode: 'index',
+                            intersect: false,
+                            backgroundColor: 'rgba(15, 23, 42, 0.9)',
+                            titleColor: '#38bdf8',
+                            bodyColor: '#f8fafc',
+                            borderColor: '#334155',
+                            borderWidth: 1
                         }
                     },
                     scales: {
