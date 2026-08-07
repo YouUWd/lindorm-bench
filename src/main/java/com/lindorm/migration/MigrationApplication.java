@@ -12,6 +12,8 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
 
+import org.springframework.core.env.Environment;
+
 @SpringBootApplication
 @EnableConfigurationProperties(AppProperties.class)
 public class MigrationApplication {
@@ -25,10 +27,15 @@ public class MigrationApplication {
     @Bean
     public CommandLineRunner run(ChunkManager chunkManager, 
                                  MigrationOrchestrator orchestrator,
+                                 AppProperties appProperties,
+                                 Environment env,
                                  ApplicationContext ctx) {
         return args -> {
             log.info("Starting Lindorm Migration Tool...");
-            
+
+            // 0. 输出 yml 所有实际生效的数据
+            appProperties.logEffectiveConfig(log, env.getActiveProfiles());
+
             // 1. 初始化并生成/校验所有 Chunk 任务
             try {
                 chunkManager.initializeTasks();

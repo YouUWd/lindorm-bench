@@ -1,5 +1,7 @@
 package com.lindorm.migration.config;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /**
@@ -66,9 +68,6 @@ public class AppProperties {
         /** 时区配置（用于时间窗口切割） */
         private String timezone;
 
-        /** 窄表 Measurement 名称列表（逗号分隔，支持 * 通配符） */
-        private String narrowMeasurements;
-
         /**
          * 动态切分的复杂度基准值。
          * 当 C = fieldCount × deviceCount 超过此值时，系统将缩小设备组和时间窗口。
@@ -129,9 +128,6 @@ public class AppProperties {
         public String getTimezone() { return timezone; }
         public void setTimezone(String t) { this.timezone = t; }
 
-        public String getNarrowMeasurements() { return narrowMeasurements; }
-        public void setNarrowMeasurements(String n) { this.narrowMeasurements = n; }
-
         public long getComplexityBaseline() { return complexityBaseline; }
         public void setComplexityBaseline(long c) { this.complexityBaseline = c; }
 
@@ -191,7 +187,6 @@ public class AppProperties {
             private String username;
             private String password;
             private String database;
-            private String table;
 
             /** 单次写入字节上限（Lindorm 硬限：64MB，安全值设为 50MB） */
             private long maxBatchBytes;
@@ -215,9 +210,6 @@ public class AppProperties {
             public String getDatabase() { return database; }
             public void setDatabase(String d) { this.database = d; }
 
-            public String getTable() { return table; }
-            public void setTable(String t) { this.table = t; }
-
             public long getMaxBatchBytes() { return maxBatchBytes; }
             public void setMaxBatchBytes(long m) { this.maxBatchBytes = m; }
 
@@ -230,5 +222,70 @@ public class AppProperties {
             public int getReadTimeout() { return readTimeout; }
             public void setReadTimeout(int r) { this.readTimeout = r; }
         }
+    }
+
+    /**
+     * 在应用启动时，输出 yml 所有实际生效的配置数据
+     */
+    public void logEffectiveConfig(Logger log, String[] activeProfiles) {
+        log.info("==================================================================");
+        log.info(" Effective Application YML Configuration Data");
+        log.info(" Active Profile(s)           : {}", (activeProfiles != null && activeProfiles.length > 0) ? String.join(", ", activeProfiles) : "default");
+        log.info("------------------------------------------------------------------");
+        log.info(" [app.migration]");
+        log.info("   measurements              : {}", migration.getMeasurements());
+        log.info("   deviceTag                 : {}", migration.getDeviceTag());
+        log.info("   startTime                 : {}", migration.getStartTime());
+        log.info("   endTime                   : {}", migration.getEndTime());
+        log.info("   timePrecision             : {}", migration.getTimePrecision());
+        log.info("   timezone                  : {}", migration.getTimezone());
+        log.info("   defaultChunkDurationHours : {}", migration.getDefaultChunkDurationHours());
+        log.info("   minChunkDurationHours     : {}", migration.getMinChunkDurationHours());
+        log.info("   maxChunkDurationHours     : {}", migration.getMaxChunkDurationHours());
+        log.info("   defaultDevicesPerChunk    : {}", migration.getDefaultDevicesPerChunk());
+        log.info("   minDevicesPerChunk        : {}", migration.getMinDevicesPerChunk());
+        log.info("   maxDevicesPerChunk        : {}", migration.getMaxDevicesPerChunk());
+        log.info("   complexityBaseline        : {}", migration.getComplexityBaseline());
+        log.info("   concurrentProducers       : {}", migration.getConcurrentProducers());
+        log.info("   concurrentConsumers       : {}", migration.getConcurrentConsumers());
+        log.info("   queueCapacity             : {}", migration.getQueueCapacity());
+        log.info("   maxRetryCount             : {}", migration.getMaxRetryCount());
+        log.info("   progressIntervalSeconds   : {}", migration.getProgressIntervalSeconds());
+        log.info("------------------------------------------------------------------");
+        log.info(" [app.influxdb]");
+        log.info("   url                       : {}", influxdb.getUrl());
+        log.info("   database                  : {}", influxdb.getDatabase());
+        log.info("   username                  : {}", influxdb.getUsername());
+        log.info("   password                  : {}", maskPassword(influxdb.getPassword()));
+        log.info("   gzip                      : {}", influxdb.isGzip());
+        log.info("   queryChunkSize            : {}", influxdb.getQueryChunkSize());
+        log.info("   connectTimeout            : {} ms", influxdb.getConnectTimeout());
+        log.info("   readTimeout               : {} ms", influxdb.getReadTimeout());
+        log.info("------------------------------------------------------------------");
+        log.info(" [app.lindorm.tsdb]");
+        log.info("   writerType                : {}", lindorm.getTsdb().getWriterType());
+        log.info("   url                       : {}", lindorm.getTsdb().getUrl());
+        log.info("   database                  : {}", lindorm.getTsdb().getDatabase());
+        log.info("   username                  : {}", lindorm.getTsdb().getUsername());
+        log.info("   password                  : {}", maskPassword(lindorm.getTsdb().getPassword()));
+        log.info("   maxBatchBytes             : {} ({})", lindorm.getTsdb().getMaxBatchBytes(), formatBytes(lindorm.getTsdb().getMaxBatchBytes()));
+        log.info("   gzip                      : {}", lindorm.getTsdb().isGzip());
+        log.info("   connectTimeout            : {} ms", lindorm.getTsdb().getConnectTimeout());
+        log.info("   readTimeout               : {} ms", lindorm.getTsdb().getReadTimeout());
+        log.info("==================================================================");
+    }
+
+    private String maskPassword(String pwd) {
+        if (pwd == null || pwd.isEmpty()) {
+            return "<empty>";
+        }
+        return "******";
+    }
+
+    private String formatBytes(long bytes) {
+        if (bytes < 1024) return bytes + " B";
+        int exp = (int) (Math.log(bytes) / Math.log(1024));
+        char pre = "KMGTPE".charAt(exp - 1);
+        return String.format("%.1f %cB", bytes / Math.pow(1024, exp), pre);
     }
 }

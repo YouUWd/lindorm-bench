@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.lindorm.migration.config.AppProperties;
 import com.lindorm.migration.model.MeasurementMeta;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.io.BufferedInputStream;
@@ -15,6 +17,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
@@ -26,7 +29,7 @@ import java.util.stream.Collectors;
 @Service
 public class InfluxQueryService {
 
-    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(InfluxQueryService.class);
+    private static final Logger log = LoggerFactory.getLogger(InfluxQueryService.class);
 
     private final AppProperties.InfluxDb config;
     private final String timePrecision;
@@ -55,23 +58,15 @@ public class InfluxQueryService {
     /**
      * 获取满足统配符的所有 Measurement 的元数据。
      */
-    public List<MeasurementMeta> getMeasurementMetas(String pattern, String deviceTag, String narrowMeasurementsStr) {
+    public List<MeasurementMeta> getMeasurementMetas(String pattern, String deviceTag) {
         List<MeasurementMeta> metas = new ArrayList<>();
         
         // 支持逗号分隔多个表，或者通配符 *
         String cleanedPattern = pattern.replace(" ", "").replace("*", ".*").replace(",", "|");
         String measureSql = "SHOW MEASUREMENTS WITH MEASUREMENT =~ /^(" + cleanedPattern + ")$/";
         List<String> measurements = executeForSingleColumn(measureSql, "name");
-        
-        Set<String> narrowPatterns = Arrays.stream(narrowMeasurementsStr.split(","))
-                                        .map(String::trim)
-                                        .filter(s -> !s.isEmpty())
-                                        .map(s -> s.replace("*", ".*"))
-                                        .collect(Collectors.toSet());
 
         for (String measurement : measurements) {
-            boolean isNarrow = narrowPatterns.stream().anyMatch(measurement::matches);
-            
             // 2. 获取包含的设备 ID
             String deviceSql = "SHOW TAG VALUES FROM \"" + measurement + "\" WITH KEY = \"" + deviceTag + "\"";
             List<String> devices = executeForSingleColumn(deviceSql, "value");
@@ -81,7 +76,7 @@ public class InfluxQueryService {
             Map<String, String> fieldTypes = executeForKeyValue(fieldSql, "fieldKey", "fieldType");
             
             if (!devices.isEmpty() && !fieldTypes.isEmpty()) {
-                metas.add(new MeasurementMeta(measurement, devices, fieldTypes, isNarrow));
+                metas.add(new MeasurementMeta(measurement, devices, fieldTypes, true));
             }
         }
         
@@ -224,9 +219,8 @@ public class InfluxQueryService {
         deviceCond.append(")");
 
         try {
-            String selectCol = (firstField != null && !firstField.isEmpty()) ? ("\"" + firstField + "\"") : "*";
-            String countExpr = "*".equals(selectCol) ? "COUNT(*)" : ("COUNT(" + selectCol + ")");
-            String sql = String.format("SELECT %s FROM \"%s\" WHERE %s AND time >= '%s' AND time < '%s' GROUP BY time(%dh)",
+            String countExpr = (firstField != null && !firstField.isEmpty()) ? String.format("COUNT(\"%s\")", firstField) : "COUNT(*)";
+            String sql = String.format("SELECT %s FROM \"%s\" WHERE %s AND time >= '%s' AND time < '%s' GROUP BY time(%dh, -8h)",
                     countExpr, measurement, deviceCond.toString(), isoStart, isoEnd, hoursPerChunk);
             
             long startMs = System.currentTimeMillis();

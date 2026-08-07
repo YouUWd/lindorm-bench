@@ -19,13 +19,12 @@ import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Collections;
+
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.regex.Pattern;
-import java.util.stream.Collectors;
+
 
 /**
  * 迁移编排器：统领生产者与消费者的流转。
@@ -58,8 +57,6 @@ public class MigrationOrchestrator {
     private Thread masterThread;
     
     private final ApplicationContext applicationContext;
-    private final List<Pattern> narrowPatterns;
-
     public MigrationOrchestrator(AppProperties config,
                                  ChunkManager chunkManager,
                                  InfluxQueryService influxQueryService,
@@ -74,17 +71,6 @@ public class MigrationOrchestrator {
         this.lindormWriteService = lindormWriteService;
         this.monitor = monitor;
         this.applicationContext = applicationContext;
-
-        String narrowStrs = config.getMigration().getNarrowMeasurements();
-        if (narrowStrs != null && !narrowStrs.trim().isEmpty()) {
-            this.narrowPatterns = Arrays.stream(narrowStrs.split(","))
-                    .map(String::trim)
-                    .filter(s -> !s.isEmpty())
-                    .map(s -> Pattern.compile(s.replace("*", ".*")))
-                    .collect(Collectors.toList());
-        } else {
-            this.narrowPatterns = Collections.emptyList();
-        }
 
         this.executorService = Executors.newVirtualThreadPerTaskExecutor();
         this.producerSemaphore = new Semaphore(config.getMigration().getConcurrentProducers());
@@ -188,8 +174,6 @@ public class MigrationOrchestrator {
             
             String sql = String.format("SELECT * FROM \"%s\" WHERE %s AND time >= '%s' AND time < '%s'",
                     chunk.getMeasurement(), deviceCond.toString(), startTimeUtc, endTimeUtc);
-            
-            boolean isNarrow = isNarrowMeasurement(chunk.getMeasurement());
             List<CompletableFuture<Void>> batchFutures = new ArrayList<>();
             
             // 记录解析行数
@@ -197,11 +181,12 @@ public class MigrationOrchestrator {
             
             boolean semaphoreReleased = false;
             try {
+                Map<String, String> fieldTypes = chunkManager.getFieldTypes(chunk.getMeasurement());
                 // 1. InfluxDB 提取与解析入队
                 influxQueryService.queryCsvStream(sql, chunk.getQueryChunkSize(), is -> {
                     try {
                         parsedRows[0] = lineProtocolConverter.convertAndEnqueue(
-                                is, chunk.getId(), isNarrow, queue, batchFutures);
+                                is, chunk.getId(), fieldTypes, queue, batchFutures);
                     } catch (Exception e) {
                         throw new RuntimeException("Convert stream failed", e);
                     }
@@ -243,11 +228,6 @@ public class MigrationOrchestrator {
         } catch (Exception e) {
             log.error("Unexpected error in processChunk [{}]", chunk.getId(), e);
         }
-    }
-    
-    private boolean isNarrowMeasurement(String measurement) {
-        if (narrowPatterns.isEmpty()) return false;
-        return narrowPatterns.stream().anyMatch(p -> p.matcher(measurement).matches());
     }
 
     /**

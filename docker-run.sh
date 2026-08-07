@@ -44,6 +44,8 @@ docker run -d \
   --net=host \
   --restart=no \
   -e SPRING_PROFILES_ACTIVE="${SPRING_PROFILES_ACTIVE:-prod}" \
+  -e PRODUCERS="${PRODUCERS:-16}" \
+  -e CONSUMERS="${CONSUMERS:-32}" \
   $VOL_PARAM \
   $IMAGE_NAME
 

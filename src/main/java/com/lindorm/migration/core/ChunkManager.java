@@ -1,7 +1,6 @@
 package com.lindorm.migration.core;
 
 import com.lindorm.migration.config.AppProperties;
-import com.lindorm.migration.model.ChunkStatus;
 import com.lindorm.migration.model.MeasurementMeta;
 import com.lindorm.migration.model.MigrationChunk;
 import com.lindorm.migration.repository.ChunkRepository;
@@ -10,7 +9,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
-import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -24,6 +22,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 负责任务的动态切分与状态持久化管理。
@@ -38,6 +37,9 @@ public class ChunkManager {
     private final AppProperties.Migration config;
     private final ChunkRepository repository;
     private final InfluxQueryService influxQueryService;
+
+    // 缓存 Measurement 元数据列表（如 FieldTypes 等）
+    private final Map<String, MeasurementMeta> metaMap = new ConcurrentHashMap<>();
 
     public ChunkManager(AppProperties appProperties,
                         ChunkRepository repository,
@@ -65,9 +67,11 @@ public class ChunkManager {
         // 3. 扫描 Measurement 元数据
         List<MeasurementMeta> metas = influxQueryService.getMeasurementMetas(
                 config.getMeasurements(),
-                config.getDeviceTag(),
-                config.getNarrowMeasurements()
+                config.getDeviceTag()
         );
+        for (MeasurementMeta meta : metas) {
+            metaMap.put(meta.getMeasurement(), meta);
+        }
         log.info("Discovered {} measurements matching pattern '{}'", metas.size(), config.getMeasurements());
 
         LocalDateTime globalStart = LocalDateTime.parse(config.getStartTime(), FMT);
@@ -107,10 +111,10 @@ public class ChunkManager {
         log.info("Starting Per-Chunk GROUP BY Probing for {} device-groups across {} measurements...",
                 groupTasks.size(), metas.size());
 
-        int probeConcurrency = config.getConcurrentProducers() * 2;
+        int probeConcurrency = Math.min(8, config.getConcurrentProducers());
         Semaphore probeSemaphore = new Semaphore(probeConcurrency);
         List<MigrationChunk> validChunksList = Collections.synchronizedList(new ArrayList<>());
-        java.util.concurrent.atomic.AtomicInteger candidateCounter = new java.util.concurrent.atomic.AtomicInteger(0);
+        AtomicInteger candidateCounter = new AtomicInteger(0);
 
         try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
             List<CompletableFuture<Void>> futures = new ArrayList<>();
@@ -133,8 +137,11 @@ public class ChunkManager {
                             candidateCounter.incrementAndGet();
 
                             long sliceStartMs = currentStart.atZone(tz).toInstant().toEpochMilli();
-                            // 校验 InfluxDB 返回的活跃时间桶中是否包含当前 Chunk 的整点时间戳
-                            if (activeTimestamps.contains(sliceStartMs)) {
+                            long sliceEndMs = currentEnd.atZone(tz).toInstant().toEpochMilli();
+                            // 校验 InfluxDB 返回的活跃时间桶中是否有落入当前 Chunk 时间范围内的点
+                            boolean hasActiveData = activeTimestamps.stream()
+                                    .anyMatch(ts -> ts >= sliceStartMs && ts < sliceEndMs);
+                            if (hasActiveData) {
                                 validChunksList.add(new MigrationChunk(
                                         task.meta().getMeasurement(), deviceGroup, currentStart, currentEnd, task.queryChunkSize()
                                 ));
@@ -209,6 +216,11 @@ public class ChunkManager {
     
     public void rollbackTask(Long id) {
         repository.rollbackToPending(id);
+    }
+
+    public Map<String, String> getFieldTypes(String measurement) {
+        MeasurementMeta meta = metaMap.get(measurement);
+        return meta != null ? meta.getFieldTypes() : Collections.emptyMap();
     }
 
     // ─────────────────────────────────────────────────────────────────

@@ -136,6 +136,10 @@ public class LindormWriteService {
                     // 4xx 客户端不可自动恢复异常 (如 400 Bad Request 格式错误 / 401 鉴权失败)，直接抛出不重试
                     log.error("[Lindorm-Write-Fatal] Non-retryable HTTP {} error: {}", response.statusCode(), response.body());
                     throw new RuntimeException("Lindorm write non-retryable error: HTTP " + response.statusCode() + " " + response.body());
+                } else if (response.body() != null && (response.body().contains("type conflict") || response.body().contains("Insert failed"))) {
+                    // Lindorm TSDB 类型冲突 / Schema 不匹配等逻辑错误虽然返回 HTTP 500，但属于不可恢复逻辑错误，必须立即停止重试
+                    log.error("[Lindorm-Write-Fatal] Non-retryable schema error (HTTP {}): {}", response.statusCode(), response.body());
+                    throw new RuntimeException("Lindorm write non-retryable error: HTTP " + response.statusCode() + " " + response.body());
                 } else {
                     throw new RuntimeException("Lindorm write retryable error: HTTP " + response.statusCode() + " " + response.body());
                 }

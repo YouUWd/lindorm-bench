@@ -42,13 +42,12 @@ app:
   # 迁移任务全局切片与并发控制配置 (生产调优版)
   # -----------------------------------------------------------------
   migration:
-    measurements: ${MIGRATION_MEASUREMENTS:device_msg_*}       # 支持通配符匹配多个源表 (例如 device_msg_*)
+    measurements: ${MIGRATION_MEASUREMENTS:device_info_2}       # 仅迁移 device_info_2
     device-tag: ${DEVICE_TAG:id}                                # 设备唯一标识 Tag 名称
     start-time: ${START_TIME:2025-01-01 00:00:00}              # 迁移全局起始时间
-    end-time: ${END_TIME:2025-04-01 00:00:00}                  # 迁移全局结束时间
+    end-time: ${END_TIME:2025-01-02 00:00:00}                  # 迁移全局结束时间
     timezone: ${TIMEZONE:Asia/Shanghai}
     time-precision: ms                                         # 时间戳精度：ms (毫秒，比 ns 节约 30% 流量与存储)
-    narrow-measurements: ${NARROW_MEASUREMENTS:device_msg_change,*_3} # 标识为窄表 schema 的源表规则
 
     # 动态切片策略配置 (根据表复杂度 C = Fields * Tags 动态调整)
     complexity-baseline: 500          # 复杂度基准线
@@ -89,7 +88,6 @@ app:
       username: ${LINDORM_USER:root}
       password: ${LINDORM_PASS:}
       database: ${LINDORM_DB:jdec}
-      table: ${LINDORM_TABLE:device_metrics}
 
       # 微批打包策略 (128KB 物理包在 4核 TSCORE 节点单次处理仅需 5~8ms，避免节点限流，平滑高吞吐落盘)
       max-batch-bytes: 131072         # 单次 HTTP Body 字节上限 (128KB 黄金微批大小)

@@ -14,6 +14,7 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 
@@ -28,13 +29,9 @@ public class LineProtocolConverter {
     private static final Logger log = LoggerFactory.getLogger(LineProtocolConverter.class);
 
     private final AppProperties.Lindorm config;
-    private final String targetTable;
-    private final byte[] targetTableBytes;
 
     public LineProtocolConverter(AppProperties appProperties) {
         this.config = appProperties.getLindorm();
-        this.targetTable = config.getTsdb().getTable();
-        this.targetTableBytes = targetTable.getBytes(StandardCharsets.UTF_8);
     }
 
     /**
@@ -42,12 +39,11 @@ public class LineProtocolConverter {
      *
      * @param is        InfluxDB 响应的 CSV 输入流
      * @param chunkId   当前 Chunk 的 ID
-     * @param isNarrow  是否为窄表（窄表无需 Unpivot）
      * @param queue     目标阻塞队列
      * @param futures   记录所有产生的批次的 Future 列表
      * @return 解析的总行数
      */
-    public long convertAndEnqueue(InputStream is, long chunkId, boolean isNarrow,
+    public long convertAndEnqueue(InputStream is, long chunkId, Map<String, String> fieldTypes,
                                   BlockingQueue<WriteBatch> queue,
                                   List<CompletableFuture<Void>> futures) throws Exception {
         
@@ -72,20 +68,13 @@ public class LineProtocolConverter {
             String[] values = parseCsvLine(dataLine);
             if (values.length < 3) continue;
             
-            if (isNarrow) {
-                // 原生窄表直接映射
-                byte[] lpLine = buildNarrowLine(headers, values);
-                if (lpLine != null) {
-                    batchBuffer.write(lpLine);
-                    batchBuffer.write('\n');
-                    currentBatchLines++;
-                    totalParsedRows++;
-                }
-            } else {
-                // 宽表模式：强制 Unpivot 成统一直筒窄表，直接写缓冲区，避免 List<byte[]> 产生海量短命对象
-                int added = writeUnpivotedLinesDirect(headers, values, batchBuffer);
-                currentBatchLines += added;
-                totalParsedRows += added;
+            // 保持原生 schema 直通映射
+            byte[] lpLine = buildDirectLine(headers, values, fieldTypes);
+            if (lpLine != null) {
+                batchBuffer.write(lpLine);
+                batchBuffer.write('\n');
+                currentBatchLines++;
+                totalParsedRows++;
             }
             
             // 生产者极速流式推列：满 256KB 即打包推入 BlockingQueue，由 Consumer 端做 1.5MB~3MB 动态聚包发送
@@ -124,37 +113,71 @@ public class LineProtocolConverter {
         return totalParsedRows;
     }
     
-    private byte[] buildNarrowLine(String[] headers, String[] values) {
+    private byte[] buildDirectLine(String[] headers, String[] values, Map<String, String> fieldTypes) {
         try {
-            StringBuilder sb = new StringBuilder(targetTable);
             String time = null;
             String id = null;
-            String metric = null;
-            String v = null;
-            String s = null;
+            String measurementName = null;
             
+            // 优先提取 time, id 和 measurement 名称 (在 InfluxDB CSV 中，第一列 name 通常即为 measurement 名)
             for (int i = 0; i < headers.length; i++) {
                 if (i >= values.length || values[i].isEmpty()) continue;
                 String h = headers[i];
-                if ("time".equals(h)) time = values[i];
-                else if ("id".equals(h)) id = values[i];
-                else if ("metric".equals(h) || "code".equals(h)) metric = values[i];
-                else if ("v".equals(h) || "value".equals(h)) v = values[i];
-                else if ("s".equals(h)) s = values[i];
-            }
-            if (time == null || id == null || metric == null || (v == null && s == null)) return null;
-            
-            sb.append(",id=").append(id).append(",metric=").append(metric).append(" ");
-            
-            if (v != null && !v.isEmpty()) {
-                if (isNumeric(v)) {
-                    sb.append("v=").append(cleanNumeric(v));
-                } else {
-                    sb.append("v=").append(v);
+                if ("time".equals(h)) {
+                    time = values[i];
+                } else if ("id".equals(h)) {
+                    id = values[i];
+                } else if ("name".equals(h)) {
+                    measurementName = values[i];
                 }
-            } else if (s != null && !s.isEmpty()) {
-                sb.append("s=\"").append(s).append("\"");
             }
+            
+            if (time == null || id == null || measurementName == null || measurementName.isEmpty()) return null;
+            
+            StringBuilder sb = new StringBuilder(512);
+            sb.append(measurementName).append(",id=").append(id).append(" ");
+            
+            boolean firstField = true;
+            for (int i = 0; i < headers.length; i++) {
+                if (i >= values.length || values[i].isEmpty()) continue;
+                String h = headers[i];
+                
+                // 跳过 Tag、时间与元数据列
+                if ("time".equals(h) || "id".equals(h) || "name".equals(h) || "tags".equals(h)) {
+                    continue;
+                }
+                
+                String val = values[i];
+                if (!firstField) {
+                    sb.append(",");
+                }
+                
+                sb.append(h).append("=");
+                
+                // 优先根据来自 InfluxDB SHOW FIELD KEYS 的权威元数据物理类型判断
+                String declaredType = fieldTypes != null ? fieldTypes.get(h) : null;
+                if ("string".equalsIgnoreCase(declaredType)) {
+                    // 物理元数据确认是 string 类型 (例如 icd, imi 等卡号/字符串)，无论是否纯数字均加双引号！
+                    sb.append("\"").append(val.replace("\"", "\\\"")).append("\"");
+                } else if ("integer".equalsIgnoreCase(declaredType)) {
+                    // 物理元数据确认是 integer / LONG 类型，Influx 行协议必须带 'i' 后缀！
+                    // 应对 InfluxDB CSV 输出可能出现的 "0.0" 或 "0"：转换/修剪为整数格式并加 'i'
+                    sb.append(formatInteger(val));
+                } else if ("float".equalsIgnoreCase(declaredType) || "double".equalsIgnoreCase(declaredType)) {
+                    sb.append(cleanNumeric(val));
+                } else {
+                    // Fallback 自适应兜底
+                    if (isNumeric(val)) {
+                        sb.append(cleanNumeric(val));
+                    } else {
+                        sb.append("\"").append(val.replace("\"", "\\\"")).append("\"");
+                    }
+                }
+                firstField = false;
+            }
+            
+            // 如果该行没有有效 Field 字段，丢弃
+            if (firstField) return null;
             
             sb.append(" ").append(time);
             return sb.toString().getBytes(StandardCharsets.UTF_8);
@@ -163,56 +186,21 @@ public class LineProtocolConverter {
         }
     }
     
-    private int writeUnpivotedLinesDirect(String[] headers, String[] values, ByteArrayOutputStream bos) {
-        int count = 0;
-        try {
-            String time = null;
-            String id = null;
-            
-            for (int i = 0; i < headers.length; i++) {
-                if (i >= values.length || values[i].isEmpty()) continue;
-                String h = headers[i];
-                if ("time".equals(h)) {
-                    time = values[i];
-                } else if ("id".equals(h)) {
-                    id = values[i];
-                }
-            }
-            
-            if (time == null || id == null) return 0;
-            
-            StringBuilder sb = new StringBuilder(256);
-            for (int i = 0; i < headers.length; i++) {
-                if (i >= values.length || values[i].isEmpty()) continue;
-                String h = headers[i];
-                if (!"time".equals(h) && !"id".equals(h) && !"name".equals(h) && !"tags".equals(h)) {
-                    String val = values[i];
-                    sb.setLength(0);
-                    sb.append(targetTable).append(",id=").append(id).append(",metric=").append(h).append(" ");
-                    
-                    if (isNumeric(val)) {
-                        sb.append("v=").append(cleanNumeric(val));
-                    } else {
-                        sb.append("s=\"").append(val.replace("\"", "\\\"")).append("\"");
-                    }
-                    sb.append(" ").append(time).append('\n');
-                    
-                    byte[] bytes = sb.toString().getBytes(StandardCharsets.UTF_8);
-                    bos.write(bytes);
-                    count++;
-                }
-            }
-        } catch (Exception e) {
-            // ignore
-        }
-        return count;
-    }
+   
     
     private boolean isNumeric(String str) {
         if (str == null || str.isEmpty()) return false;
         int len = str.length();
         int start = (str.charAt(0) == '-' || str.charAt(0) == '+') ? 1 : 0;
         if (start >= len) return false;
+        
+        // 关键防护：如果纯数字长度超过 15 位（如 89861121252034670000 类型的 ICCID 卡号/字符串 ID），
+        // 属于业务标志编号而并非测量数值，必须作为 STRING 处理并加双引号包裹！
+        if (!str.contains(".") && !str.contains("e") && !str.contains("E")) {
+            if ((len - start) > 15) {
+                return false;
+            }
+        }
         
         boolean hasDot = false;
         boolean hasExp = false;
@@ -265,6 +253,20 @@ public class LineProtocolConverter {
             return negative ? ("-" + str.substring(firstNonZero)) : str.substring(firstNonZero);
         } catch (Exception e) {
             return str;
+        }
+    }
+
+    private String formatInteger(String str) {
+        if (str == null || str.isEmpty()) return "0i";
+        if (str.endsWith("i") || str.endsWith("I")) return str;
+        try {
+            if (str.contains(".") || str.contains("e") || str.contains("E")) {
+                long l = (long) Double.parseDouble(str);
+                return l + "i";
+            }
+            return str + "i";
+        } catch (Exception e) {
+            return str + "i";
         }
     }
 

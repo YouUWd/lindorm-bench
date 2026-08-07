@@ -26,8 +26,8 @@ spring:
   # -----------------------------------------------------------------
   datasource:
     url: ${MYSQL_URL:jdbc:mysql://localhost:3306/lindorm_migration?useUnicode=true&characterEncoding=utf-8&useSSL=false&serverTimezone=Asia/Shanghai&rewriteBatchedStatements=true&allowPublicKeyRetrieval=true}
-    username: ${MYSQL_USER:admin}
-    password: ${MYSQL_PASS:jdec@2026}
+    username: ${MYSQL_USER:root}
+    password: ${MYSQL_PASS:jdec@mysql2026}
     driver-class-name: com.mysql.cj.jdbc.Driver
     hikari:
       maximum-pool-size: ${MYSQL_MAX_POOL:30}    # 支撑多线程并发排重与任务锁判定
@@ -42,13 +42,12 @@ app:
   # 迁移任务全局切片与并发控制配置 (生产调优版)
   # -----------------------------------------------------------------
   migration:
-    measurements: ${MIGRATION_MEASUREMENTS:device_msg_*}       # 支持通配符匹配多个源表 (例如 device_msg_*)
+    measurements: ${MIGRATION_MEASUREMENTS:device_info_2}       # 支持通配符匹配多个源表 (例如 device_msg_*)
     device-tag: ${DEVICE_TAG:id}                                # 设备唯一标识 Tag 名称
     start-time: ${START_TIME:2026-05-01 00:00:00}              # 迁移全局起始时间
     end-time: ${END_TIME:2026-08-01 00:00:00}                  # 迁移全局结束时间
     timezone: ${TIMEZONE:Asia/Shanghai}
     time-precision: ms                                         # 时间戳精度：ms (毫秒，比 ns 节约 30% 流量与存储)
-    narrow-measurements: ${NARROW_MEASUREMENTS:device_msg_change,*_3} # 标识为窄表 schema 的源表规则
 
     # 动态切片策略配置 (根据表复杂度 C = Fields * Tags 动态调整)
     complexity-baseline: 500          # 复杂度基准线
@@ -73,7 +72,7 @@ app:
     url: ${INFLUX_URL:http://localhost:8086}
     username: ${INFLUX_USER:}
     password: ${INFLUX_PASS:}
-    database: ${INFLUX_DB:jiuding}
+    database: ${INFLUX_DB:jiuding_5_7}
     gzip: false                       # 内网 10GbE 环境设为 false，节省 InfluxDB 服务器 CPU 解压开销
     query-chunk-size: 5000            # InfluxDB CSV 流式 Chunk 粒度
     connect-timeout: 10
@@ -88,8 +87,7 @@ app:
       url: ${LINDORM_URL:http://ld-bp1z54537p7454143-proxy-tsdb.lindorm.rds.aliyuncs.com:8242}
       username: ${LINDORM_USER:root}
       password: ${LINDORM_PASS:}
-      database: ${LINDORM_DB:jdec}
-      table: ${LINDORM_TABLE:device_metrics}
+      database: ${LINDORM_DB:jyw}
 
       # 微批打包策略 (512KB 黄金微批：兼顾 8核 TSCORE 极致吞吐与 100% HTTP 传输零报错)
       max-batch-bytes: 524288         # 单次 HTTP Body 字节上限 (512KB 黄金微批)
