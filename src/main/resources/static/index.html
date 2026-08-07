@@ -231,15 +231,6 @@
                         <label>结束时间 (ISO 格式)</label>
                         <input type="text" id="isoEnd" class="form-control" value="">
                     </div>
-
-                    <div class="form-group">
-                        <label>Lindorm 单次查询最大字段切片数 (建议 ≤ 8)</label>
-                        <input type="number" id="maxFieldsPerQuery" class="form-control" value="8">
-                    </div>
-                    <div class="form-group">
-                        <label>Lindorm 虚拟线程并发信号量许可数 (Semaphore, 0 为不限制, 推荐 16~64)</label>
-                        <input type="number" id="lindormConcurrency" class="form-control" value="32">
-                    </div>
                     <div class="form-group">
                         <label>InfluxDB URL</label>
                         <input type="text" id="influxUrl" class="form-control" value="">
@@ -265,7 +256,7 @@
                     </div>
                     <div class="form-group">
                         <label>查询指标 Metric (逗号分隔)</label>
-                        <input type="text" id="tsMetrics" class="form-control" value="c101,c102,c103">
+                        <input type="text" id="tsMetrics" class="form-control" value="l1,l2,l3">
                     </div>
                     <button type="submit" class="btn" style="background: linear-gradient(135deg, #818cf8, #6366f1);" id="queryTsBtn">🔍 渲染自适应时序曲线</button>
                 </form>
@@ -284,19 +275,19 @@
                 </div>
             </div>
 
-            <!-- 主页面图表 1：压测耗时对比趋势图 -->
-            <div class="card" style="margin-bottom: 24px;">
-                <h2>📈 50~500 字段规模 - 明细点查询耗时趋势 (ms)</h2>
-                <div class="chart-container">
-                    <canvas id="rawChart"></canvas>
-                </div>
-            </div>
-
-            <!-- 主页面图表 2：设备真实时序数据自适应渲染曲线图 -->
+            <!-- 主页面图表 1：设备真实时序数据自适应渲染曲线图 -->
             <div class="card" style="margin-bottom: 24px;">
                 <h2>📉 设备真实时序数据自适应渲染曲线</h2>
                 <div class="chart-container">
                     <canvas id="tsChartCanvas"></canvas>
+                </div>
+            </div>
+
+            <!-- 主页面图表 2：50~500 字段规模压测耗时对比柱状图 -->
+            <div class="card" style="margin-bottom: 24px;">
+                <h2>📊 50~500 字段规模 - 明细点查询耗时对比 (ms)</h2>
+                <div class="chart-container">
+                    <canvas id="rawChart"></canvas>
                 </div>
             </div>
 
@@ -343,11 +334,18 @@
                     }
                     if (cfg.influx && cfg.influx.url) document.getElementById('influxUrl').value = cfg.influx.url;
                     if (cfg.lindorm && cfg.lindorm.url) document.getElementById('lindormUrl').value = cfg.lindorm.url;
-                    if (cfg.lindorm && cfg.lindorm.concurrency !== undefined) document.getElementById('lindormConcurrency').value = cfg.lindorm.concurrency;
-                    if (cfg.lindorm && cfg.lindorm.maxFieldsPerQuery !== undefined) document.getElementById('maxFieldsPerQuery').value = cfg.lindorm.maxFieldsPerQuery;
+                }
+
+                // 自动从后端探查并随机提取 20 个真实表字段填入 tsMetrics
+                const fieldsResp = await fetch('/api/benchmark/fields');
+                if (fieldsResp.ok) {
+                    const fields = await fieldsResp.json();
+                    if (fields && fields.length > 0) {
+                        document.getElementById('tsMetrics').value = fields.join(',');
+                    }
                 }
             } catch (err) {
-                console.warn("无法获取后台默认配置:", err);
+                console.warn("无法获取后台默认配置或字段:", err);
             }
         });
 
@@ -378,8 +376,6 @@
                 rounds: parseInt(document.getElementById('rounds').value),
                 isoStart: document.getElementById('isoStart').value,
                 isoEnd: document.getElementById('isoEnd').value,
-                maxFieldsPerQuery: parseInt(document.getElementById('maxFieldsPerQuery').value),
-                lindormConcurrency: parseInt(document.getElementById('lindormConcurrency').value),
                 influxUrl: document.getElementById('influxUrl').value,
                 lindormUrl: document.getElementById('lindormUrl').value
             };
@@ -430,18 +426,59 @@
             const tbody = document.querySelector('#resultTable tbody');
             if (!results || results.length === 0) return;
 
-            tbody.innerHTML = results.map(r => `
-                <tr>
-                    <td><b>${r.fieldCount}</b> 字段</td>
-                    <td>${r.timeWindow}</td>
-                    <td>${r.category}</td>
-                    <td>${r.planName}</td>
-                    <td><b>${r.timeMs}</b> ms</td>
-                    <td>${r.rowCount}</td>
-                    <td style="color: ${r.ratio.includes('1.00x') ? '#34d399' : '#38bdf8'}">${r.ratio}</td>
-                </tr>
-            `).join('');
+            // 按 (fieldCount -> timeWindow) 进行多层嵌套分组
+            let html = '';
+            let lastFieldCount = null;
 
+            // 按 fieldCount 分组
+            const fieldGroups = {};
+            results.forEach(r => {
+                const fcKey = r.fieldCount;
+                if (!fieldGroups[fcKey]) fieldGroups[fcKey] = {};
+                const twKey = r.timeWindow;
+                if (!fieldGroups[fcKey][twKey]) fieldGroups[fcKey][twKey] = [];
+                fieldGroups[fcKey][twKey].push(r);
+            });
+
+            for (const fcKey in fieldGroups) {
+                const twGroups = fieldGroups[fcKey];
+                const totalFcRows = Object.values(twGroups).reduce((acc, arr) => acc + arr.length, 0);
+
+                let isFirstTwInFc = true;
+                for (const twKey in twGroups) {
+                    const items = twGroups[twKey];
+                    let isFirstRowInTw = true;
+
+                    items.forEach((r, idx) => {
+                        html += `<tr style="${idx === items.length - 1 ? 'border-bottom: 2px solid #3b82f6;' : 'border-bottom: 1px solid var(--card-border);'}">`;
+
+                        // 第一层: 字段规模 (rowspan)
+                        if (isFirstTwInFc && isFirstRowInTw) {
+                            html += `<td rowspan="${totalFcRows}" style="vertical-align: middle; background: rgba(30, 41, 59, 0.7); font-size: 14px; border-right: 2px solid #334155; text-align: center;"><b>${r.fieldCount}</b> 字段</td>`;
+                        }
+
+                        // 第二层: 时间窗口 (rowspan)
+                        if (isFirstRowInTw) {
+                            html += `<td rowspan="${items.length}" style="vertical-align: middle; background: rgba(15, 23, 42, 0.5); border-right: 1px solid var(--card-border); font-weight: 500;">${r.timeWindow}</td>`;
+                            isFirstRowInTw = false;
+                        }
+
+                        // 第三层: 详细对比项
+                        const ratioColor = r.ratio.includes('1.00x') ? '#34d399' : (parseFloat(r.ratio) < 1.0 ? '#38bdf8' : '#fbbf24');
+                        html += `
+                            <td><span class="badge" style="padding: 2px 8px; font-size: 11px; ${r.category === '明细点拉取' ? 'background: rgba(56,189,248,0.15); color: #38bdf8;' : 'background: rgba(251,191,36,0.15); color: #fbbf24;'}">${r.category}</span></td>
+                            <td style="font-weight: 500;">${r.planName}</td>
+                            <td><b>${r.timeMs}</b> ms</td>
+                            <td>${r.rowCount}</td>
+                            <td style="color: ${ratioColor}; font-weight: 600;">${r.ratio}</td>
+                        </tr>`;
+                    });
+
+                    isFirstTwInFc = false;
+                }
+            }
+
+            tbody.innerHTML = html;
             updateChart(results);
         }
 
@@ -467,7 +504,7 @@
             if (rawChart) rawChart.destroy();
             const ctx = document.getElementById('rawChart').getContext('2d');
             rawChart = new Chart(ctx, {
-                type: 'line',
+                type: 'bar',
                 data: { labels: fieldCounts.map(f => f + ' 字段'), datasets: datasets },
                 options: {
                     responsive: true,

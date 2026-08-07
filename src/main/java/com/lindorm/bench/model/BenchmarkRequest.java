@@ -11,6 +11,7 @@ public class BenchmarkRequest {
     private String lindormUrl;
     private String lindormAuthUser;
     private String lindormAuthPass;
+    private String lindormTable;
 
     private String deviceId;
     private List<Integer> fieldCounts;
@@ -18,9 +19,6 @@ public class BenchmarkRequest {
 
     private String isoStart;
     private String isoEnd;
-
-    private int lindormConcurrency = 32; // 虚拟线程并发信号量许可数 (0 为不限制，>0 为最大许可数，默认32)
-    private int maxFieldsPerQuery = 8; // 单线程切片并行查询的最大字段数 (默认8个)
 
     public BenchmarkRequest() {}
 
@@ -45,6 +43,9 @@ public class BenchmarkRequest {
     public String getLindormAuthPass() { return lindormAuthPass; }
     public void setLindormAuthPass(String lindormAuthPass) { this.lindormAuthPass = lindormAuthPass; }
 
+    public String getLindormTable() { return lindormTable; }
+    public void setLindormTable(String lindormTable) { this.lindormTable = lindormTable; }
+
     public String getDeviceId() { return deviceId; }
     public void setDeviceId(String deviceId) { this.deviceId = deviceId; }
 
@@ -59,10 +60,4 @@ public class BenchmarkRequest {
 
     public String getIsoEnd() { return isoEnd; }
     public void setIsoEnd(String isoEnd) { this.isoEnd = isoEnd; }
-
-    public int getLindormConcurrency() { return lindormConcurrency; }
-    public void setLindormConcurrency(int lindormConcurrency) { this.lindormConcurrency = lindormConcurrency; }
-
-    public int getMaxFieldsPerQuery() { return maxFieldsPerQuery; }
-    public void setMaxFieldsPerQuery(int maxFieldsPerQuery) { this.maxFieldsPerQuery = maxFieldsPerQuery; }
 }

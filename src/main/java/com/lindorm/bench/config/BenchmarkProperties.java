@@ -26,7 +26,7 @@ public class BenchmarkProperties {
         private String url;
         private String authUser = "";
         private String authPass = "";
-        private String table = "device_msg_88_2";
+        private String table = "device_info_2";
 
         public String getUrl() { return url; }
         public void setUrl(String url) { this.url = url; }
@@ -45,8 +45,7 @@ public class BenchmarkProperties {
         private String url;
         private String authUser = "root";
         private String authPass = "";
-        private int concurrency = 32;
-        private int maxFieldsPerQuery = 8;
+        private String table = "device_info_2";
 
         public String getUrl() { return url; }
         public void setUrl(String url) { this.url = url; }
@@ -57,15 +56,12 @@ public class BenchmarkProperties {
         public String getAuthPass() { return authPass; }
         public void setAuthPass(String authPass) { this.authPass = authPass; }
 
-        public int getConcurrency() { return concurrency; }
-        public void setConcurrency(int concurrency) { this.concurrency = concurrency; }
-
-        public int getMaxFieldsPerQuery() { return maxFieldsPerQuery; }
-        public void setMaxFieldsPerQuery(int maxFieldsPerQuery) { this.maxFieldsPerQuery = maxFieldsPerQuery; }
+        public String getTable() { return table; }
+        public void setTable(String table) { this.table = table; }
     }
 
     public static class DefaultProps {
-        private String deviceId = "24988";
+        private String deviceId = "230075";
         private List<Integer> fieldCounts = List.of(50, 100, 200, 300, 500);
         private int rounds = 5;
         private String isoStart;

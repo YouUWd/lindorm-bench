@@ -1,5 +1,5 @@
 server:
-  port: 8080
+  port: 8081
 
 spring:
   application:
@@ -15,15 +15,14 @@ benchmark:
     url: "http://192.168.60.251:8086/query?db=jiuding_2025"
     authUser: "user_jiuding"
     authPass: "Aa123456_root="
-    table: "device_info_8"
+    table: "device_info_2"
   lindorm:
     url: "http://ld-bp118x178f669j470-proxy-tsdb-pub.lindorm.rds.aliyuncs.com:8242/api/v2/sql?database=jdec"
     authUser: "root"
     authPass: ""
-    concurrency: 32
-    maxFieldsPerQuery: 8
+    table: "device_info_2"
   defaults:
-    deviceId: "240048"
+    deviceId: "220012"
     fieldCounts: 50,100,200,300,500
     rounds: 5
     isoStart: "2025-01-01T00:00:00+08:00"

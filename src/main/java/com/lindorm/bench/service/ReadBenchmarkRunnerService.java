@@ -2,11 +2,9 @@ package com.lindorm.bench.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.lindorm.bench.model.BenchmarkPlanItem;
-import com.lindorm.bench.model.BenchmarkRequest;
-import com.lindorm.bench.model.BenchmarkResult;
-import com.lindorm.bench.model.ProgressStatus;
+import com.lindorm.bench.model.*;
 import com.lindorm.bench.util.BenchmarkPlanPlanner;
+import com.lindorm.bench.util.DownsampleSelector;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -18,12 +16,12 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Semaphore;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -31,7 +29,6 @@ import java.util.stream.IntStream;
 public class ReadBenchmarkRunnerService {
 
     private static final Logger log = LoggerFactory.getLogger(ReadBenchmarkRunnerService.class);
-    private static final int PIVOT_BATCH_SIZE = 200;
 
     private final HttpClient httpClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(30))
@@ -86,7 +83,7 @@ public class ReadBenchmarkRunnerService {
         logAndProgress("🔥 [阶段 0/2] 正在进行 JVM 类加载与 HTTP Keep-Alive 长连接预热...", 7, "Warmup");
         try {
             queryInflux(req.getInfluxUrl(), influxAuth, "SELECT l1 FROM " + req.getInfluxTable() + " WHERE id = '" + req.getDeviceId() + "' LIMIT 1");
-            queryLindorm(req.getLindormUrl(), lindormAuth, "SELECT metric FROM device_metrics WHERE id = '" + req.getDeviceId() + "' LIMIT 1");
+            queryLindorm(req.getLindormUrl(), lindormAuth, "SELECT l1 FROM " + req.getLindormTable() + " WHERE id = '" + req.getDeviceId() + "' LIMIT 1");
             logAndProgress("✅ 长连接与 JVM 预热成功！", 10, "Warmup done");
         } catch (Exception e) {
             logAndProgress("⚠️ 预热阶段请求部分跳过: " + e.getMessage(), 10, "Warmup skipped");
@@ -140,26 +137,12 @@ public class ReadBenchmarkRunnerService {
                     logAndProgress("   ➜ InfluxDB 原生宽表 SELECT | 平均耗时: " + res1.avgTimeMs + " ms | 返回行数: " + res1.rowCount + " 行", pct, "InfluxDB Raw Done");
                     allResults.add(new BenchmarkResult(fieldCount, sceneName, "明细点拉取", "InfluxDB 原生宽表 SELECT", res1.avgTimeMs, res1.rowCount, "1.00x (基准标杆)"));
 
-                    // 2. Lindorm Narrow
-                    logAndProgress("   [Lindorm] 执行窄表 SELECT * 明细...", pct, "Lindorm Narrow");
-                    TestExec res2 = runMultiRounds(() -> testLindormNarrow(req.getLindormUrl(), lindormAuth, req.getDeviceId(), startStr, endStr, metrics), rounds);
+                    // 2. Lindorm Wide SELECT
+                    logAndProgress("   [Lindorm] 执行原生宽表 SELECT 明细...", pct, "Lindorm Wide");
+                    TestExec res2 = runMultiRounds(() -> testLindormWideDetail(req.getLindormUrl(), lindormAuth, req.getLindormTable(), req.getDeviceId(), startStr, endStr, metrics), rounds);
                     double r2 = (double) res2.avgTimeMs / Math.max(1, res1.avgTimeMs);
-                    logAndProgress("   ➜ Lindorm 窄表 SELECT * | 平均耗时: " + res2.avgTimeMs + " ms | 返回行数: " + res2.rowCount + " 行 | 相对耗时比: " + String.format("%.2fx", r2), pct, "Lindorm Narrow Done");
-                    allResults.add(new BenchmarkResult(fieldCount, sceneName, "明细点拉取", "Lindorm 窄表 SELECT *", res2.avgTimeMs, res2.rowCount, String.format("%.2fx InfluxDB", r2)));
-
-                    // 3. Lindorm SQL Pivot
-                    logAndProgress("   [Lindorm] 执行 SQL 端 CASE WHEN Pivot 还原...", pct, "Lindorm SQL Pivot");
-                    TestExec res3 = runMultiRounds(() -> testLindormSqlPivot(req.getLindormUrl(), lindormAuth, req.getDeviceId(), startStr, endStr, metrics), rounds);
-                    double r3 = (double) res3.avgTimeMs / Math.max(1, res1.avgTimeMs);
-                    logAndProgress("   ➜ Lindorm SQL Pivot 还原 | 平均耗时: " + res3.avgTimeMs + " ms | 返回行数: " + res3.rowCount + " 行 | 相对耗时比: " + String.format("%.2fx", r3), pct, "Lindorm SQL Pivot Done");
-                    allResults.add(new BenchmarkResult(fieldCount, sceneName, "明细点拉取", "Lindorm SQL Pivot 还原", res3.avgTimeMs, res3.rowCount, String.format("%.2fx InfluxDB", r3)));
-
-                    // 4. Lindorm Virtual Threads Client Pivot
-                    logAndProgress("   [Lindorm] 执行 JDK21 虚拟线程+内存 Pivot 还原 (切片: ≤" + req.getMaxFieldsPerQuery() + " 字段, 信号量并发: " + req.getLindormConcurrency() + ")...", pct, "Lindorm VT Pivot");
-                    TestExec res4 = runMultiRounds(() -> testLindormClientPivot(req.getLindormUrl(), lindormAuth, req.getDeviceId(), startStr, endStr, metrics, req.getMaxFieldsPerQuery(), req.getLindormConcurrency()), rounds);
-                    double r4 = (double) res4.avgTimeMs / Math.max(1, res1.avgTimeMs);
-                    logAndProgress("   ➜ Lindorm 虚拟线程+内存Pivot | 平均耗时: " + res4.avgTimeMs + " ms | 返回行数: " + res4.rowCount + " 行 | 相对耗时比: " + String.format("%.2fx", r4), pct, "Lindorm VT Pivot Done");
-                    allResults.add(new BenchmarkResult(fieldCount, sceneName, "明细点拉取", "Lindorm 虚拟线程+内存Pivot", res4.avgTimeMs, res4.rowCount, String.format("%.2fx InfluxDB", r4)));
+                    logAndProgress("   ➜ Lindorm 原生宽表 SELECT | 平均耗时: " + res2.avgTimeMs + " ms | 返回行数: " + res2.rowCount + " 行 | 相对耗时比: " + String.format("%.2fx", r2), pct, "Lindorm Wide Done");
+                    allResults.add(new BenchmarkResult(fieldCount, sceneName, "明细点拉取", "Lindorm 原生宽表 SELECT", res2.avgTimeMs, res2.rowCount, String.format("%.2fx InfluxDB", r2)));
                 } else {
                     // 降采样聚合场景
                     logAndProgress("🔸 【" + fieldCount + " 字段】 " + sceneName + " - 开始降采样聚合对比 (" + rounds + " 轮均值)", pct, sceneName);
@@ -168,21 +151,21 @@ public class ReadBenchmarkRunnerService {
                     logAndProgress("   [InfluxDB] 执行原生 MEAN(" + sampleIntv + ") 降采样聚合...", pct, "InfluxDB Agg");
                     TestExec aRes1 = runMultiRounds(() -> testInfluxAggregation(req.getInfluxUrl(), influxAuth, req.getInfluxTable(), req.getDeviceId(), startStr, endStr, metrics, sampleIntv), rounds);
                     logAndProgress("   ➜ InfluxDB 原生 MEAN 聚合 (" + sampleIntv + ") | 平均耗时: " + aRes1.avgTimeMs + " ms | 返回行数: " + aRes1.rowCount + " 行", pct, "InfluxDB Agg Done");
-                    allResults.add(new BenchmarkResult(fieldCount, sceneName, "降采样聚合", "InfluxDB 原生宽表 MEAN (" + sampleIntv + ")", aRes1.avgTimeMs, aRes1.rowCount, "1.00x (基准标杆)"));
+                    allResults.add(new BenchmarkResult(fieldCount, sceneName, "降采样聚合", "InfluxDB 原生 MEAN 聚合 (" + sampleIntv + ")", aRes1.avgTimeMs, aRes1.rowCount, "1.00x (基准标杆)"));
 
-                    // 2. Lindorm Pivot Agg
-                    logAndProgress("   [Lindorm] 执行 SQL 端 Pivot 降采样聚合...", pct, "Lindorm Pivot Agg");
-                    TestExec aRes2 = runMultiRounds(() -> testLindormPivotAggregation(req.getLindormUrl(), lindormAuth, req.getDeviceId(), startStr, endStr, metrics), rounds);
+                    // 2. Lindorm Agg (Without PREDOWNSAMPLE Hint)
+                    logAndProgress("   [Lindorm] 执行原生宽表普通 SAMPLE BY 聚合 (" + sampleIntv + ")...", pct, "Lindorm Agg");
+                    TestExec aRes2 = runMultiRounds(() -> testLindormWideAggregationNoHint(req.getLindormUrl(), lindormAuth, req.getLindormTable(), req.getDeviceId(), startStr, endStr, metrics, sampleIntv), rounds);
                     double ar2 = (double) aRes2.avgTimeMs / Math.max(1, aRes1.avgTimeMs);
-                    logAndProgress("   ➜ Lindorm SQL Pivot 聚合 | 平均耗时: " + aRes2.avgTimeMs + " ms | 返回行数: " + aRes2.rowCount + " 行 | 相对耗时比: " + String.format("%.2fx", ar2), pct, "Lindorm Pivot Agg Done");
-                    allResults.add(new BenchmarkResult(fieldCount, sceneName, "降采样聚合", "Lindorm SQL Pivot 聚合", aRes2.avgTimeMs, aRes2.rowCount, String.format("%.2fx InfluxDB", ar2)));
+                    logAndProgress("   ➜ Lindorm 原生 SAMPLE BY 聚合 (" + sampleIntv + ") | 平均耗时: " + aRes2.avgTimeMs + " ms | 返回行数: " + aRes2.rowCount + " 行 | 相对耗时比: " + String.format("%.2fx", ar2), pct, "Lindorm Agg Done");
+                    allResults.add(new BenchmarkResult(fieldCount, sceneName, "降采样聚合", "Lindorm 原生 SAMPLE BY 聚合 (" + sampleIntv + ")", aRes2.avgTimeMs, aRes2.rowCount, String.format("%.2fx InfluxDB", ar2)));
 
-                    // 3. Lindorm PreDownsample VT Pivot
-                    logAndProgress("   [Lindorm] 执行 PREDOWNSAMPLE 虚拟线程 Pivot 聚合 (" + sampleIntv + ")...", pct, "Lindorm PreDownsample VT");
-                    TestExec aRes3 = runMultiRounds(() -> testLindormClientPivotPreDownsample(req.getLindormUrl(), lindormAuth, req.getDeviceId(), startStr, endStr, metrics, sampleIntv, req.getMaxFieldsPerQuery(), req.getLindormConcurrency()), rounds);
+                    // 3. Lindorm PREDOWNSAMPLE Agg (With Hint)
+                    logAndProgress("   [Lindorm] 执行原生宽表 PREDOWNSAMPLE AVG 降采样聚合 (" + sampleIntv + ")...", pct, "Lindorm PREDOWNSAMPLE Agg");
+                    TestExec aRes3 = runMultiRounds(() -> testLindormWideAggregation(req.getLindormUrl(), lindormAuth, req.getLindormTable(), req.getDeviceId(), startStr, endStr, metrics, sampleIntv), rounds);
                     double ar3 = (double) aRes3.avgTimeMs / Math.max(1, aRes1.avgTimeMs);
-                    logAndProgress("   ➜ Lindorm PREDOWNSAMPLE 线程Pivot (" + sampleIntv + ") | 平均耗时: " + aRes3.avgTimeMs + " ms | 返回行数: " + aRes3.rowCount + " 行 | 相对耗时比: " + String.format("%.2fx", ar3), pct, "Lindorm PreDownsample VT Done");
-                    allResults.add(new BenchmarkResult(fieldCount, sceneName, "降采样聚合", "Lindorm PREDOWNSAMPLE 线程Pivot (" + sampleIntv + ")", aRes3.avgTimeMs, aRes3.rowCount, String.format("%.2fx InfluxDB", ar3)));
+                    logAndProgress("   ➜ Lindorm PREDOWNSAMPLE AVG 聚合 (" + sampleIntv + ") | 平均耗时: " + aRes3.avgTimeMs + " ms | 返回行数: " + aRes3.rowCount + " 行 | 相对耗时比: " + String.format("%.2fx", ar3), pct, "Lindorm PREDOWNSAMPLE Agg Done");
+                    allResults.add(new BenchmarkResult(fieldCount, sceneName, "降采样聚合", "Lindorm PREDOWNSAMPLE AVG 聚合 (" + sampleIntv + ")", aRes3.avgTimeMs, aRes3.rowCount, String.format("%.2fx InfluxDB", ar3)));
                 }
             }
         }
@@ -213,133 +196,30 @@ public class ReadBenchmarkRunnerService {
         return countInfluxRows(queryInflux(url, auth, sql));
     }
 
-    private int testLindormNarrow(String url, String auth, String deviceId, String start, String end, List<String> metrics) throws Exception {
-        String inClause = metrics.stream().map(m -> "'" + m + "'").collect(Collectors.joining(", "));
-        String sql = "SELECT * FROM device_metrics WHERE id = '" + deviceId + "' AND metric IN (" + inClause + ") AND time > '" + start + "' AND time < '" + end + "'";
+    private int testLindormWideDetail(String url, String auth, String table, String deviceId, String start, String end, List<String> metrics) throws Exception {
+        String fields = String.join(", ", metrics);
+        String sql = "SELECT " + fields + " FROM " + table + " WHERE id = '" + deviceId + "' AND time > '" + start + "' AND time < '" + end + "'";
         return countLindormRows(queryLindorm(url, auth, sql));
     }
 
-    private int testLindormSqlPivot(String url, String auth, String deviceId, String start, String end, List<String> metrics) throws Exception {
-        int totalRows = 0;
-        int fieldCount = metrics.size();
-        for (int i = 0; i < fieldCount; i += PIVOT_BATCH_SIZE) {
-            List<String> sub = metrics.subList(i, Math.min(i + PIVOT_BATCH_SIZE, fieldCount));
-            String sql = buildPivotSql("MAX", deviceId, start, end, sub);
-            int rows = countLindormRows(queryLindorm(url, auth, sql));
-            if (rows > totalRows) totalRows = rows;
-        }
-        return totalRows;
+    private int testLindormWideAggregation(String url, String auth, String table, String deviceId, String start, String end, List<String> metrics, String sampleInterval) throws Exception {
+        String fields = metrics.stream().map(m -> "AVG(" + m + ") AS " + m).collect(Collectors.joining(", "));
+        String sql = "SELECT /*+ PREDOWNSAMPLE */ time, " + fields + " FROM " + table + " WHERE id = '" + deviceId + "' AND time > '" + start + "' AND time < '" + end + "' SAMPLE BY " + sampleInterval + " FILL NULL";
+        return countLindormRows(queryLindorm(url, auth, sql));
     }
 
-    private int testLindormPivotAggregation(String url, String auth, String deviceId, String start, String end, List<String> metrics) throws Exception {
-        int totalRows = 0;
-        int fieldCount = metrics.size();
-        for (int i = 0; i < fieldCount; i += PIVOT_BATCH_SIZE) {
-            List<String> sub = metrics.subList(i, Math.min(i + PIVOT_BATCH_SIZE, fieldCount));
-            String sql = buildPivotSql("AVG", deviceId, start, end, sub);
-            int rows = countLindormRows(queryLindorm(url, auth, sql));
-            if (rows > totalRows) totalRows = rows;
-        }
-        return totalRows;
+    private int testLindormWideAggregationNoHint(String url, String auth, String table, String deviceId, String start, String end, List<String> metrics, String sampleInterval) throws Exception {
+        String fields = metrics.stream().map(m -> "AVG(" + m + ") AS " + m).collect(Collectors.joining(", "));
+        String sql = "SELECT time, " + fields + " FROM " + table + " WHERE id = '" + deviceId + "' AND time > '" + start + "' AND time < '" + end + "' SAMPLE BY " + sampleInterval + " FILL NULL";
+        return countLindormRows(queryLindorm(url, auth, sql));
     }
 
-    private List<List<String>> partitionMetrics(List<String> metrics, int batchSize) {
-        List<List<String>> batches = new ArrayList<>();
-        int size = metrics.size();
-        for (int i = 0; i < size; i += batchSize) {
-            batches.add(metrics.subList(i, Math.min(i + batchSize, size)));
-        }
-        return batches;
-    }
+    public TimeSeriesChartData queryAdaptiveTimeSeriesData(TimeSeriesQueryRequest req, String influxUrl, String influxAuth, String influxTable, String lindormUrl, String lindormAuth, String lindormTable) throws Exception {
+        Instant start = ZonedDateTime.parse(req.getIsoStart()).toInstant();
+        Instant end = ZonedDateTime.parse(req.getIsoEnd()).toInstant();
+        DownsamplePolicy policy = DownsampleSelector.choose(start, end);
 
-    private int testLindormClientPivot(String url, String auth, String deviceId, String start, String end, List<String> metrics, int maxFieldsPerQuery, int concurrency) throws Exception {
-        Map<Long, Map<String, Object>> wideMap = new ConcurrentHashMap<>();
-        int batchSize = maxFieldsPerQuery > 0 ? maxFieldsPerQuery : 8;
-        List<List<String>> metricBatches = partitionMetrics(metrics, batchSize);
-
-        Semaphore semaphore = concurrency > 0 ? new Semaphore(concurrency) : null;
-
-        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            List<CompletableFuture<Void>> futures = metricBatches.stream().map(batch -> CompletableFuture.runAsync(() -> {
-                if (semaphore != null) {
-                    try {
-                        semaphore.acquire();
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        return;
-                    }
-                }
-                try {
-                    String inClause = batch.stream().map(m -> "'" + m + "'").collect(Collectors.joining(", "));
-                    String sql = "SELECT metric, v, time FROM device_metrics WHERE id = '" + deviceId + "' AND metric IN (" + inClause + ") AND time > '" + start + "' AND time < '" + end + "'";
-                    JsonNode root = queryLindorm(url, auth, sql);
-                    if (root != null && root.has("rows")) {
-                        for (JsonNode row : root.get("rows")) {
-                            String m = row.get(0).asText();
-                            double val = row.get(1).asDouble();
-                            long ts = row.get(2).asLong();
-                            wideMap.computeIfAbsent(ts, k -> new ConcurrentHashMap<>()).put(m, val);
-                        }
-                    }
-                } catch (Exception ignored) {
-                } finally {
-                    if (semaphore != null) {
-                        semaphore.release();
-                    }
-                }
-            }, executor)).collect(Collectors.toList());
-            CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
-        }
-        return wideMap.size();
-    }
-
-    private int testLindormClientPivotPreDownsample(String url, String auth, String deviceId, String start, String end, List<String> metrics, String sampleInterval, int maxFieldsPerQuery, int concurrency) throws Exception {
-        Map<Long, Map<String, Object>> wideMap = new ConcurrentHashMap<>();
-        int batchSize = maxFieldsPerQuery > 0 ? maxFieldsPerQuery : 8;
-        List<List<String>> metricBatches = partitionMetrics(metrics, batchSize);
-
-        Semaphore semaphore = concurrency > 0 ? new Semaphore(concurrency) : null;
-
-        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            List<CompletableFuture<Void>> futures = metricBatches.stream().map(batch -> CompletableFuture.runAsync(() -> {
-                if (semaphore != null) {
-                    try {
-                        semaphore.acquire();
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        return;
-                    }
-                }
-                try {
-                    String inClause = batch.stream().map(m -> "'" + m + "'").collect(Collectors.joining(", "));
-                    String sql = "SELECT /*+ PREDOWNSAMPLE */ time, metric, AVG(v) as v FROM device_metrics WHERE id = '" + deviceId + "' AND metric IN (" + inClause + ") AND time > '" + start + "' AND time < '" + end + "' SAMPLE BY " + sampleInterval + " FILL NULL";
-                    JsonNode root = queryLindorm(url, auth, sql);
-                    if (root != null && root.has("rows")) {
-                        for (JsonNode row : root.get("rows")) {
-                            long ts = row.get(0).asLong();
-                            String m = row.get(1).asText();
-                            double val = row.get(2).asDouble();
-                            wideMap.computeIfAbsent(ts, k -> new ConcurrentHashMap<>()).put(m, val);
-                        }
-                    }
-                } catch (Exception ignored) {
-                } finally {
-                    if (semaphore != null) {
-                        semaphore.release();
-                    }
-                }
-            }, executor)).collect(Collectors.toList());
-            CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
-        }
-        return wideMap.size();
-    }
-
-    public com.lindorm.bench.model.TimeSeriesChartData queryAdaptiveTimeSeriesData(com.lindorm.bench.model.TimeSeriesQueryRequest req, String influxUrl, String influxAuth, String influxTable, String lindormUrl, String lindormAuth) throws Exception {
-        java.time.Instant start = java.time.ZonedDateTime.parse(req.getIsoStart()).toInstant();
-        java.time.Instant end = java.time.ZonedDateTime.parse(req.getIsoEnd()).toInstant();
-        com.lindorm.bench.model.DownsamplePolicy policy = com.lindorm.bench.util.DownsampleSelector.choose(start, end);
-
-        com.lindorm.bench.model.TimeSeriesChartData chartData = new com.lindorm.bench.model.TimeSeriesChartData();
+        TimeSeriesChartData chartData = new TimeSeriesChartData();
         chartData.setDeviceId(req.getDeviceId());
         chartData.setSampleInterval(policy.policy());
 
@@ -369,7 +249,7 @@ public class ReadBenchmarkRunnerService {
                                     if (row.get(0).isNumber()) {
                                         ts = row.get(0).asLong();
                                     } else {
-                                        ts = java.time.ZonedDateTime.parse(row.get(0).asText()).toInstant().toEpochMilli();
+                                        ts = ZonedDateTime.parse(row.get(0).asText()).toInstant().toEpochMilli();
                                     }
                                     Map<String, Double> mVal = timeMetricMap.computeIfAbsent(ts, k -> new HashMap<>());
                                     for (int c = 1; c < columns.size(); c++) {
@@ -385,8 +265,8 @@ public class ReadBenchmarkRunnerService {
                 }
             }
         } else {
-            String inClause = metrics.stream().map(m -> "'" + m + "'").collect(Collectors.joining(", "));
-            String sql = "SELECT /*+ PREDOWNSAMPLE */ time, metric, AVG(v) as v FROM device_metrics WHERE id = '" + req.getDeviceId() + "' AND metric IN (" + inClause + ") AND time > '" + req.getIsoStart() + "' AND time < '" + req.getIsoEnd() + "' SAMPLE BY " + policy.policy() + " FILL NULL";
+            String fields = metrics.stream().map(m -> "AVG(" + m + ") AS " + m).collect(Collectors.joining(", "));
+            String sql = "SELECT /*+ PREDOWNSAMPLE */ time, " + fields + " FROM " + lindormTable + " WHERE id = '" + req.getDeviceId() + "' AND time > '" + req.getIsoStart() + "' AND time < '" + req.getIsoEnd() + "' SAMPLE BY " + policy.policy() + " FILL NULL";
             chartData.setQuerySql(sql);
 
             JsonNode root = queryLindorm(lindormUrl, lindormAuth, sql);
@@ -396,12 +276,15 @@ public class ReadBenchmarkRunnerService {
                     if (row.get(0).isNumber()) {
                         ts = row.get(0).asLong();
                     } else {
-                        ts = java.time.ZonedDateTime.parse(row.get(0).asText()).toInstant().toEpochMilli();
+                        ts = ZonedDateTime.parse(row.get(0).asText()).toInstant().toEpochMilli();
                     }
-                    String metricName = row.get(1).asText();
-                    if (!row.get(2).isNull()) {
-                        double val = row.get(2).asDouble();
-                        timeMetricMap.computeIfAbsent(ts, k -> new HashMap<>()).put(metricName, val);
+                    Map<String, Double> mVal = timeMetricMap.computeIfAbsent(ts, k -> new HashMap<>());
+                    for (int i = 0; i < metrics.size(); i++) {
+                        String metricName = metrics.get(i);
+                        JsonNode valNode = row.get(i + 1);
+                        if (valNode != null && !valNode.isNull()) {
+                            mVal.put(metricName, valNode.asDouble());
+                        }
                     }
                 }
             }
@@ -411,9 +294,9 @@ public class ReadBenchmarkRunnerService {
         chartData.setTotalPoints(timeMetricMap.size());
 
         // 格式化为前端 Chart.js 直接可用的结构
-        java.time.format.DateTimeFormatter fmt = java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm:ss").withZone(java.time.ZoneId.of("Asia/Shanghai"));
+        DateTimeFormatter fmt = DateTimeFormatter.ofPattern("MM-dd HH:mm:ss").withZone(ZoneId.of("Asia/Shanghai"));
         for (Long ts : timeMetricMap.keySet()) {
-            chartData.getTimestamps().add(fmt.format(java.time.Instant.ofEpochMilli(ts)));
+            chartData.getTimestamps().add(fmt.format(Instant.ofEpochMilli(ts)));
         }
 
         for (String m : metrics) {
@@ -422,22 +305,21 @@ public class ReadBenchmarkRunnerService {
                 Double v = timeMetricMap.get(ts).get(m);
                 dataList.add(v);
             }
-            chartData.getSeries().add(new com.lindorm.bench.model.TimeSeriesChartData.SeriesItem(m, dataList));
+            chartData.getSeries().add(new TimeSeriesChartData.SeriesItem(m, dataList));
         }
 
         return chartData;
     }
 
-    private String buildPivotSql(String func, String deviceId, String start, String end, List<String> metrics) {
-        StringBuilder sb = new StringBuilder("SELECT time");
-        for (String m : metrics) {
-            sb.append(", ").append(func).append("(v) FILTER (WHERE metric = '").append(m).append("') AS ").append(m);
+
+
+    public List<String> fetchRandomInfluxFields(String url, String auth, String table, int count) {
+        List<String> allFields = fetchRealInfluxFields(url, auth, table);
+        if (allFields.isEmpty()) {
+            return IntStream.rangeClosed(1, count).mapToObj(i -> "l" + i).collect(Collectors.toList());
         }
-        String inClause = metrics.stream().map(m -> "'" + m + "'").collect(Collectors.joining(", "));
-        sb.append(" FROM device_metrics WHERE id = '").append(deviceId)
-                .append("' AND metric IN (").append(inClause).append(")")
-                .append(" AND time > '").append(start).append("' AND time < '").append(end).append("' GROUP BY time");
-        return sb.toString();
+        Collections.shuffle(allFields);
+        return allFields.subList(0, Math.min(count, allFields.size()));
     }
 
     private List<String> fetchRealInfluxFields(String url, String auth, String table) {
