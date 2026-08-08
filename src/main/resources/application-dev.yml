@@ -42,7 +42,7 @@ app:
   # 迁移任务全局切片与并发控制配置 (生产调优版)
   # -----------------------------------------------------------------
   migration:
-    measurements: ${MIGRATION_MEASUREMENTS:device_info_2}       # 仅迁移 device_info_2
+    measurements: ${MIGRATION_MEASUREMENTS:device_msg_2_1,device_msg_2_2,device_msg_2_3,device_msg_2_4}       # 仅迁移 device_info_2
     device-tag: ${DEVICE_TAG:id}                                # 设备唯一标识 Tag 名称
     start-time: ${START_TIME:2025-01-01 00:00:00}              # 迁移全局起始时间
     end-time: ${END_TIME:2025-01-02 00:00:00}                  # 迁移全局结束时间

@@ -116,64 +116,85 @@ public class LineProtocolConverter {
     private byte[] buildDirectLine(String[] headers, String[] values, Map<String, String> fieldTypes) {
         try {
             String time = null;
-            String id = null;
             String measurementName = null;
             
-            // 优先提取 time, id 和 measurement 名称 (在 InfluxDB CSV 中，第一列 name 通常即为 measurement 名)
+            // 优先提取 time 和 measurement 名称 (在 InfluxDB CSV 中，第一列 name 通常即为 measurement 名)
             for (int i = 0; i < headers.length; i++) {
                 if (i >= values.length || values[i].isEmpty()) continue;
                 String h = headers[i];
                 if ("time".equals(h)) {
                     time = values[i];
-                } else if ("id".equals(h)) {
-                    id = values[i];
                 } else if ("name".equals(h)) {
                     measurementName = values[i];
                 }
             }
             
-            if (time == null || id == null || measurementName == null || measurementName.isEmpty()) return null;
+            if (time == null || measurementName == null || measurementName.isEmpty()) return null;
             
             StringBuilder sb = new StringBuilder(512);
-            sb.append(measurementName).append(",id=").append(id).append(" ");
+            sb.append(measurementName);
             
+            // 1. 动态提取 Tag 字段 (非保留列 且 不在 fieldTypes 中的列属于 Tag)
+            for (int i = 0; i < headers.length; i++) {
+                if (i >= values.length || values[i].isEmpty()) continue;
+                String h = headers[i];
+                if ("time".equals(h) || "name".equals(h) || "tags".equals(h)) continue;
+                
+                boolean isTag;
+                if (fieldTypes != null && !fieldTypes.isEmpty()) {
+                    isTag = !fieldTypes.containsKey(h);
+                } else {
+                    isTag = "id".equals(h);
+                }
+                
+                if (isTag) {
+                    String val = values[i];
+                    sb.append(",").append(h).append("=")
+                      .append(val.replace(" ", "\\ ").replace(",", "\\,").replace("=", "\\="));
+                }
+            }
+            
+            sb.append(" ");
+            
+            // 2. 动态提取 Field 字段 (非保留列 且 在 fieldTypes 中的列属于 Field)
             boolean firstField = true;
             for (int i = 0; i < headers.length; i++) {
                 if (i >= values.length || values[i].isEmpty()) continue;
                 String h = headers[i];
+                if ("time".equals(h) || "name".equals(h) || "tags".equals(h)) continue;
                 
-                // 跳过 Tag、时间与元数据列
-                if ("time".equals(h) || "id".equals(h) || "name".equals(h) || "tags".equals(h)) {
-                    continue;
-                }
-                
-                String val = values[i];
-                if (!firstField) {
-                    sb.append(",");
-                }
-                
-                sb.append(h).append("=");
-                
-                // 优先根据来自 InfluxDB SHOW FIELD KEYS 的权威元数据物理类型判断
-                String declaredType = fieldTypes != null ? fieldTypes.get(h) : null;
-                if ("string".equalsIgnoreCase(declaredType)) {
-                    // 物理元数据确认是 string 类型 (例如 icd, imi 等卡号/字符串)，无论是否纯数字均加双引号！
-                    sb.append("\"").append(val.replace("\"", "\\\"")).append("\"");
-                } else if ("integer".equalsIgnoreCase(declaredType)) {
-                    // 物理元数据确认是 integer / LONG 类型，Influx 行协议必须带 'i' 后缀！
-                    // 应对 InfluxDB CSV 输出可能出现的 "0.0" 或 "0"：转换/修剪为整数格式并加 'i'
-                    sb.append(formatInteger(val));
-                } else if ("float".equalsIgnoreCase(declaredType) || "double".equalsIgnoreCase(declaredType)) {
-                    sb.append(cleanNumeric(val));
+                boolean isField;
+                if (fieldTypes != null && !fieldTypes.isEmpty()) {
+                    isField = fieldTypes.containsKey(h);
                 } else {
-                    // Fallback 自适应兜底
-                    if (isNumeric(val)) {
+                    isField = !"id".equals(h);
+                }
+                
+                if (isField) {
+                    String val = values[i];
+                    if (!firstField) {
+                        sb.append(",");
+                    }
+                    
+                    sb.append(h).append("=");
+                    
+                    // 优先根据来自 InfluxDB SHOW FIELD KEYS 的权威元数据物理类型判断
+                    String declaredType = fieldTypes != null ? fieldTypes.get(h) : null;
+                    if ("string".equalsIgnoreCase(declaredType)) {
+                        sb.append("\"").append(val.replace("\"", "\\\"")).append("\"");
+                    } else if ("integer".equalsIgnoreCase(declaredType)) {
+                        sb.append(formatInteger(val));
+                    } else if ("float".equalsIgnoreCase(declaredType) || "double".equalsIgnoreCase(declaredType)) {
                         sb.append(cleanNumeric(val));
                     } else {
-                        sb.append("\"").append(val.replace("\"", "\\\"")).append("\"");
+                        if (isNumeric(val)) {
+                            sb.append(cleanNumeric(val));
+                        } else {
+                            sb.append("\"").append(val.replace("\"", "\\\"")).append("\"");
+                        }
                     }
+                    firstField = false;
                 }
-                firstField = false;
             }
             
             // 如果该行没有有效 Field 字段，丢弃
