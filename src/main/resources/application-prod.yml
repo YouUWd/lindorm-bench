@@ -42,7 +42,7 @@ app:
   # 迁移任务全局切片与并发控制配置 (生产调优版)
   # -----------------------------------------------------------------
   migration:
-    measurements: ${MIGRATION_MEASUREMENTS:device_info_2}       # 支持通配符匹配多个源表 (例如 device_msg_*)
+    measurements: ${MIGRATION_MEASUREMENTS:device_msg_2_3}       # 支持通配符匹配多个源表 (例如 device_msg_*)
     device-tag: ${DEVICE_TAG:id}                                # 设备唯一标识 Tag 名称
     start-time: ${START_TIME:2026-05-01 00:00:00}              # 迁移全局起始时间
     end-time: ${END_TIME:2026-08-01 00:00:00}                  # 迁移全局结束时间

@@ -30,7 +30,7 @@ public class ChunkRepository {
             CREATE TABLE IF NOT EXISTS migration_chunks (
                 id              BIGINT AUTO_INCREMENT PRIMARY KEY,
                 measurement     VARCHAR(128) NOT NULL,
-                device_id       VARCHAR(256) NOT NULL,
+                device_id       TEXT         NOT NULL,
                 start_time      DATETIME(3)  NOT NULL,
                 end_time        DATETIME(3)  NOT NULL,
                 status          VARCHAR(16)  NOT NULL DEFAULT 'PENDING',
@@ -40,7 +40,7 @@ public class ChunkRepository {
                 error_message   TEXT,
                 created_at      DATETIME     DEFAULT CURRENT_TIMESTAMP,
                 updated_at      DATETIME     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-                UNIQUE KEY uk_chunk (measurement, device_id, start_time, end_time),
+                UNIQUE KEY uk_chunk (measurement, device_id(255), start_time, end_time),
                 KEY idx_status (status, retry_count, id)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
             """;
